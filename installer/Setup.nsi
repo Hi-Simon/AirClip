@@ -13,23 +13,23 @@ BrandingText "NekoClip  ·  Windows x64"
 InstallDir "$LOCALAPPDATA\Programs\NekoClip Desktop ${VERSION}"
 Icon "${WORK}\NekoClip.ico"
 UninstallIcon "${WORK}\NekoClip.ico"
-VIProductVersion "${VERSION}.1"
+VIProductVersion "${VERSION}.2"
 VIAddVersionKey /LANG=2052 "ProductName" "NekoClip"
 VIAddVersionKey /LANG=2052 "ProductVersion" "${VERSION}"
-VIAddVersionKey /LANG=2052 "FileVersion" "${VERSION}.1"
+VIAddVersionKey /LANG=2052 "FileVersion" "${VERSION}.2"
 VIAddVersionKey /LANG=2052 "FileDescription" "NekoClip 独立版安装"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "NekoClip contributors"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "欢迎安装 NekoClip 独立版"
-!define MUI_WELCOMEPAGE_TEXT "在 iPhone 与 Windows 间复制文字、图片和支持的附件。$\r$\n$\r$\n本版要求 iOS 27.2.1、开发者模式与无线开发配对。安装器不含 Apple 开发者映像。首次使用需从本地导入与本版匹配的资源。$\r$\n$\r$\n安装期间不会连接手机，也不会改变原版 NekoDrop。更新前请先关闭同步、等映像卸载并退出程序。"
+!define MUI_WELCOMEPAGE_TEXT "在 iPhone 与 Windows 间复制文字、图片和支持的附件。$\r$\n$\r$\n本版要求 iOS 27.2.1、开发者模式与无线开发配对。首次启动可一键下载并核验开发资源，也可离线导入。安装器不含 Apple 映像。$\r$\n$\r$\n安装期间不会连接手机，也不会改变原版 NekoDrop。更新前请先关闭同步、等映像卸载并退出程序。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "NekoClip 独立版已安装"
-!define MUI_FINISHPAGE_TEXT "打开 NekoClip.exe 后可从本地导入开发资源。资源向导不会访问手机。$\r$\n$\r$\n卸载前请先结束同步，然后运行安装目录中的 Uninstall.exe。"
+!define MUI_FINISHPAGE_TEXT "首次打开 NekoClip 时，确认来源后可自动准备约 17.21 MiB 的开发资源。完成后即可在主界面开始配对。$\r$\n$\r$\n卸载前请先结束同步，然后运行安装目录中的 Uninstall.exe。"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION ShowGuide
-!define MUI_FINISHPAGE_RUN_TEXT "打开本地资源向导"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 NekoClip"
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION AddShortcut
@@ -53,7 +53,7 @@ FunctionEnd
 
 Function ShowGuide
   SetOutPath "$INSTDIR"
-  Exec '"$INSTDIR\NekoClip.exe" --guide'
+  Exec '"$INSTDIR\NekoClip.exe"'
 FunctionEnd
 Function AddShortcut
   SetOutPath "$INSTDIR"

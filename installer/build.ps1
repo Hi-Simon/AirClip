@@ -46,7 +46,7 @@ $members=[ordered]@{
 $code=[Collections.Generic.List[string]]::new()
 $code.Add('using System.Collections.Generic;')
 $code.Add('[assembly:System.Reflection.AssemblyTitle("NekoClip 独立版")]')
-$code.Add('[assembly:System.Reflection.AssemblyVersion("'+$version+'.1")]')
+$code.Add('[assembly:System.Reflection.AssemblyVersion("'+$version+'.2")]')
 $code.Add('static class Product { internal const string Version="'+$version+'";')
 $code.Add('internal static readonly Dictionary<string,string> Files=new Dictionary<string,string> {')
 foreach($item in $members.GetEnumerator()){
@@ -62,18 +62,18 @@ foreach($item in $members.GetEnumerator()){
 $code.Add('}; internal static readonly ResourceFile[] Resources={')
 # 从同一份本地校验规则生成固定摘要，不读取或打包 Apple 的资源文件。
 $pins=[IO.File]::ReadAllText("$root/scripts/ddi-assets.ps1")
-$found=[regex]::Matches($pins,"'([A-Za-z._]+)'=@\((\d+),'([A-F0-9]{96})'")
+$found=[regex]::Matches($pins,"'([A-Za-z._]+)'=@\((\d+),'([A-F0-9]{96})','([a-f0-9]{40})'")
 $cert=[regex]::Match($pins,"rootHash='([A-F0-9]{64})'")
 if($found.Count -ne 5 -or !$cert.Success){throw '匹配规则不完整'}
 foreach($m in $found){
-    $code.Add('new ResourceFile("'+$m.Groups[1].Value+'",'+$m.Groups[2].Value+',"'+$m.Groups[3].Value+'"),')
+    $code.Add('new ResourceFile("'+$m.Groups[1].Value+'",'+$m.Groups[2].Value+',"'+$m.Groups[3].Value+'","'+$m.Groups[4].Value+'"),')
 }
-$code.Add('new ResourceFile("AppleIncRootCertificate.cer",0,"'+$cert.Groups[1].Value+'") }; }')
+$code.Add('new ResourceFile("AppleIncRootCertificate.cer",1215,"'+$cert.Groups[1].Value+'","") }; }')
 [IO.File]::WriteAllLines("$work\Product.cs",$code,[Text.UTF8Encoding]::new($true))
 $csc="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-& $csc /nologo /target:winexe /platform:x64 /warnaserror+ /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.Drawing.dll /reference:Microsoft.CSharp.dll "/win32icon:$work\NekoClip.ico" "/win32manifest:$PSScriptRoot\app.manifest" "/out:$payload\NekoClip.exe" "$PSScriptRoot\Launcher.cs" "$PSScriptRoot\Restore.cs" "$work\Product.cs"
+& $csc /nologo /target:winexe /platform:x64 /warnaserror+ /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.Drawing.dll /reference:Microsoft.CSharp.dll "/win32icon:$work\NekoClip.ico" "/win32manifest:$PSScriptRoot\app.manifest" "/out:$payload\NekoClip.exe" "$PSScriptRoot\Launcher.cs" "$PSScriptRoot\Restore.cs" "$PSScriptRoot\Download.cs" "$PSScriptRoot\Assistant.cs" "$work\Product.cs"
 Assert-NekoExit
-$file=Join-Path $dist "NekoClip-$version-Setup-x64.exe"
+$file=Join-Path $dist "NekoClip-$version-desktop.2-Setup-x64.exe"
 & $compiler.FullName /NOCONFIG /INPUTCHARSET UTF8 /V2 "/DVERSION=$version" "/DOUTFILE=$file" "/DWORK=$work" "$PSScriptRoot\Setup.nsi"
 Assert-NekoExit
 $hash=(Get-FileHash -LiteralPath $file).Hash

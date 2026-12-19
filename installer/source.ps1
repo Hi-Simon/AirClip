@@ -42,7 +42,7 @@ foreach($entry in $metadata.packages|Sort-Object name,version){
     $bundles.Add($label,@($match.FullName,$expected))
 }
 if($bundles.Count -ne 149){throw '依赖树发生变化，先重新核对许可与对应源码范围'}
-$file=Join-Path $dist 'NekoClip-0.9.4-desktop.1-corresponding-source.zip'
+$file=Join-Path $dist 'NekoClip-0.9.4-desktop.2-corresponding-source.zip'
 $temp=Join-Path $dist ([Guid]::NewGuid().ToString('N')+'.tmp')
 try{
     git -C $root archive --format=zip '--prefix=NekoClip/' "--output=$temp" $commit
@@ -75,7 +75,7 @@ try{
             $stream=$zip.GetEntry("NekoClip/third-party/$key").Open()
             try{if((Get-FileHash -InputStream $stream).Hash -cne $bundles[$key][1]){throw "依赖回读失败 $key"}}finally{$stream.Dispose()}
         }
-        if(!$zip.GetEntry('NekoClip/installer/Launcher.cs') -or !$zip.GetEntry('NekoClip/LINKING-EXCEPTION.txt')){throw '归档缺少关键文件'}
+        if(!$zip.GetEntry('NekoClip/installer/Launcher.cs') -or !$zip.GetEntry('NekoClip/installer/Download.cs') -or !$zip.GetEntry('NekoClip/installer/Assistant.cs') -or !$zip.GetEntry('NekoClip/LINKING-EXCEPTION.txt')){throw '归档缺少关键文件'}
     }finally{$zip.Dispose()}
     [IO.File]::Move($temp,$file,$true)
     $digest=(Get-FileHash -LiteralPath $file).Hash

@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # 在隔离目录测试安装、修复、导入和卸载。不会启动实际同步程序或向系统注册项目。
 [CmdletBinding()]
-param([string]$ResourceSource,[string]$PreviousInstaller)
+param([string]$ResourceSource,[string]$PreviousInstaller,[switch]$Online)
+if ($Online -and ($ResourceSource -or $PreviousInstaller)){throw '空白联网测试请单独运行'}
 . "$PSScriptRoot/../scripts/env.ps1"
-$setup=Join-Path $root 'dist/NekoClip-0.9.4-Setup-x64.exe'
+$setup=Join-Path $root 'dist/NekoClip-0.9.4-desktop.2-Setup-x64.exe'
 $build=Join-Path $root 'target/setup-tests'
 $lab=Join-Path $build ([Guid]::NewGuid().ToString('N'))
 $install=Join-Path $lab 'NekoClip 隔离安装'
@@ -31,7 +32,11 @@ function Invoke-NekoSetupTest([string]$File,[string]$Parameters,[bool]$Success=$
     $start.Arguments=$Parameters
     $p=[Diagnostics.Process]::Start($start)
     try{
-        if(!$p.WaitForExit(30000)){throw '测试超时'}
+        $timeout=if($Parameters -eq '--prepare-resources'){340000}else{30000}
+        if(!$p.WaitForExit($timeout)){
+            if(!$p.HasExited -and $p.Path -ieq $File){$p.Kill($true);$null=$p.WaitForExit(4000)}
+            throw '测试超时'
+        }
         if(($p.ExitCode -eq 0) -ne $Success){throw "返回码 $($p.ExitCode)，不符合预期。程序 $([IO.Path]::GetFileName($File))"}
     } finally { $p.Dispose() }
 }
@@ -81,6 +86,36 @@ if($PreviousInstaller) {
     $before=(Get-FileHash -LiteralPath $program).Hash
 }
 $imported=$false
+$onlineResult=$null
+if($Online){
+    # 只在全新的隔离安装中从固定来源下载，进入该分支之前已确认没有 6 项资源。
+    $time=[Diagnostics.Stopwatch]::StartNew()
+    try{
+        Invoke-NekoSetupTest $program '--prepare-resources'
+        $elapsed=$time.ElapsedMilliseconds
+        Invoke-NekoSetupTest $program '--verify'
+        $files=@(Get-ChildItem -LiteralPath $resources -File -Force)
+        $total=($files|Measure-Object -Property Length -Sum).Sum
+        if($files.Count -ne 6 -or $total -ne 18046860){throw "下载内容意外 $total"}
+        $samples=@{}
+        foreach($entry in $files){$samples[$entry.Name]=$entry.LastWriteTimeUtc}
+        $time.Restart()
+        Invoke-NekoSetupTest $program '--prepare-resources'
+        $cached=$time.ElapsedMilliseconds
+        foreach($entry in Get-ChildItem -LiteralPath $resources -File -Force){
+            if($samples[$entry.Name] -ne $entry.LastWriteTimeUtc){throw '已校验文件被重复写入'}
+        }
+        $onlineResult=[ordered]@{首次准备毫秒=$elapsed;文件数=$files.Count;字节=$total;再次核验毫秒=$cached;重写已有文件=$false}
+        $imported=$true
+    }catch{
+        if(!(Test-Path -LiteralPath $resources)){
+            Test-NekoPrivacyBoundary
+            Remove-NekoTestInstallation
+            [IO.Directory]::Delete($lab,$false)
+        }
+        throw
+    }
+}
 if($ResourceSource){
     $inputPath=(Get-Item -LiteralPath $ResourceSource -Force).FullName
     Invoke-NekoSetupTest $program ('--import "'+$inputPath+'"')
@@ -103,7 +138,8 @@ if(@(Get-ChildItem -LiteralPath $lab -Force).Count -ne 0){throw '存在意外诊
     异常文件和外来文件保护=$true
     复装=$true
     替换上一构建=[bool]$PreviousInstaller
-    本机资源导入及保留=$imported
+    本机资源导入及保留=$imported -and !$Online
+    联网验收=$onlineResult
     测试卸载残留=0
     启动同步程序=$false
 }

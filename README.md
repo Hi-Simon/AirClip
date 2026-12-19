@@ -2,8 +2,8 @@
 
 <p align="center"><strong>在 iPhone 上复制，在 Windows 上按 Ctrl+V。反过来也行。</strong></p>
 <p align="center">
-  <a href="https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.1/NekoClip-0.9.4-Setup-x64.exe"><strong>下载 Windows x64 独立安装版 · 1.97 MiB</strong></a>
-  · <a href="https://github.com/Hi-Simon/NekoClip/releases/tag/v0.9.4-desktop.1">发行说明</a>
+  <a href="https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.2/NekoClip-0.9.4-desktop.2-Setup-x64.exe"><strong>下载 Windows x64 独立安装版 · 1.98 MiB</strong></a>
+  · <a href="https://github.com/Hi-Simon/NekoClip/releases/tag/v0.9.4-desktop.2">发行说明</a>
   · <a href="docs/LOCAL-RESOURCES.md">首次使用</a>
   · <a href="docs/PERFORMANCE.md">性能实测</a>
   · <a href="docs/BUILD.md">从源码构建</a>
@@ -12,7 +12,9 @@
 把 iPhone 备忘录里加粗的中文贴进电脑编辑器，把 Windows 截图贴进手机备忘录，或在资源管理器里粘贴手机上的 PDF。两端都用系统原有的复制和粘贴。iPhone 无需装 App、运行快捷指令或打开网页。
 
 > [!IMPORTANT]
-> **下载前请确认**　0.9.4 仅接受 **iOS 27.2.1**，需要开发者模式、同一可信局域网和匹配的 Apple **27B52 Cryptex** 开发资源。安装包不含这些资源。没有旧版完整包时，请先看[如何从已有的开发工具资源准备文件](docs/LOCAL-RESOURCES.md)。尚未确认 Apple 提供适合 Windows 直接导入的完整下载。材料不齐时可安装及打开向导，无法连接手机同步。
+> **下载前请确认**　0.9.4 仅支持 **iOS 27.2.1**。请先在 iPhone 开启开发者模式，确保两端解锁并连接同一个可信 Wi-Fi。无线开发配对授予电脑的权限超出剪贴板范围。
+>
+> **没有开发者映像也能开始配置。** 独立安装器修订 2 提供首次下载选项。确认有权使用后，点一次「同意下载并自动配置」，程序会核验约 17.21 MiB 的资源，随后打开配对界面。映像来自 GitHub 社区仓库。安装包不含 Apple 文件。[查看下载来源、许可提示和离线导入](docs/LOCAL-RESOURCES.md)
 
 <p align="center">
   <img src="docs/desktop-preview.png" width="360" alt="独立客户端连接示例。可单独开启文件同步、暂停或重连。">
@@ -24,7 +26,7 @@
 | | 独立版 | NekoDrop 插件 |
 | --- | --- | --- |
 | 适合谁 | 只需要跨设备剪贴板 | 已在使用原版 NekoDrop 3.2.0 |
-| 怎么安装 | [下载 EXE](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.1/NekoClip-0.9.4-Setup-x64.exe)，普通用户安装，无需编译 | [本机生成 .nekoplugin](docs/BUILD.md)，从宿主插件商店选「从文件安装」 |
+| 怎么安装 | [下载 EXE](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.2/NekoClip-0.9.4-desktop.2-Setup-x64.exe)，普通用户安装，无需编译 | [本机生成 .nekoplugin](docs/BUILD.md)，从宿主插件商店选「从文件安装」 |
 | 日常操作 | 独立窗口与托盘，支持暂停、重连 | 在 NekoDrop 插件设置中开启 |
 | 同步文件 | 内置文件组件，开启后按需运行 | 需手动启动同次构建的 NekoClipFiles |
 | 密集复制 | 直接响应本机变化事件 | 遵守宿主限速，连续读取相隔至少 1,010 ms |
@@ -33,8 +35,8 @@
 
 ## 第一次使用
 
-1. **安装**　下载 [0.9.4 独立安装程序](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.1/NekoClip-0.9.4-Setup-x64.exe) 和 [SHA-256](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.1/NekoClip-0.9.4-Setup-x64.exe.sha256)。本版未做 Windows 代码签名，请先核对下载来源与摘要。默认安装到 `%LOCALAPPDATA%\Programs\NekoClip Desktop 0.9.4`。
-2. **导入本机资源**　打开 `NekoClip.exe`。已有完整 0.9.4 独立包、插件包或总包时可直接选择。首次使用请准备有权使用的 [Restore 目录和 Apple 根证书，或六个固定文件](docs/LOCAL-RESOURCES.md)。向导只核验与复制所需文件，不会执行旧包里的程序。
+1. **安装**　下载 [0.9.4 独立安装程序](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.2/NekoClip-0.9.4-desktop.2-Setup-x64.exe) 和 [SHA-256](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.2/NekoClip-0.9.4-desktop.2-Setup-x64.exe.sha256)。本版未做 Windows 代码签名，请先核对下载来源与摘要。默认安装到 `%LOCALAPPDATA%\Programs\NekoClip Desktop 0.9.4`。
+2. **准备资源**　打开 `NekoClip.exe`，确认来源后选择「同意下载并自动配置」。已有完整资源会直接进入主界面。下载失败时可以重试，或[从已有的目录、ZIP 或插件包导入](docs/LOCAL-RESOURCES.md)。
 3. **建立配对**　了解 [Apple 开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)的安全影响。两端解锁并连同一个可信 Wi-Fi。确认网络后打开「配对并同步」，在 iPhone「设置 → 开发者 → 配对的电脑」选择 **NekoClip Desktop (Windows)**。配对码只在手机上输入。插件入口显示 **NekoClip (Windows)**。
 4. **试一次复制**　看到已连接后，在手机复制一行普通文字，到 Windows 记事本按 Ctrl+V。再从电脑复制一张截图，粘贴进手机备忘录。需要附件时单独开启「双向同步文件」。
 
@@ -43,22 +45,22 @@
 <details>
 <summary>核对安装包、修复和卸载</summary>
 
-在安装包所在目录运行以下 PowerShell 命令。SHA-256 应为 `CA3D29CA5281EB03C86F5D9D964778B3100EF0C6DEEAC1415608A7909F1E493D`。摘要用于比对文件内容，不等同于发布者签名。
+在安装包所在目录运行以下 PowerShell 命令。SHA-256 应为 `287D680685477C8DDE9E76DC34B2BA3D874A429625F18E56A4F029B8CF17ED35`。摘要用于比对文件内容，不等同于发布者签名。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\NekoClip-0.9.4-Setup-x64.exe
+Get-FileHash -Algorithm SHA256 -LiteralPath .\NekoClip-0.9.4-desktop.2-Setup-x64.exe
 ```
 
 先关闭「配对并同步」，保持两端解锁和网络不变，等临时开发者映像卸载复核完成，再从托盘退出。出现待复核提示时先保留配对和回执，用原入口恢复连接。
 
-- **同版修复**　重新运行安装器并选择原目录，保留已校验的资源副本。目录中有额外文件或安装清单不符时会停止。
-- **卸载**　运行安装目录下的 `Uninstall.exe`，移除受管理的程序、已导入的副本和未变更的快捷方式。原始资源、个人设置与配对保留。要撤销开发信任，请在手机配对列表移除对应电脑。
+- **升级和修复**　从修订 1 更新时，选择原安装目录即可保留已校验的资源。资源缺失或损坏时，先打开 `NekoClip.exe` 补齐。目录中有额外文件或安装清单不符时会停止。
+- **卸载**　运行安装目录下的 `Uninstall.exe`，移除受管理的程序、已下载或导入的副本和未变更的快捷方式。原始资源、个人设置与配对保留。要撤销开发信任，请在手机配对列表移除对应电脑。
 
 </details>
 
 ## 能复制什么
 
-真机记录来自 Windows 11 x64、iPhone 17 Pro Max 与 iOS 27.2.1。表中区分用户反馈、历次插件真机测试及离线实现。此次独立安装器完成了 Windows 离线验收，尚未用它在真机上重跑全套操作。
+真机记录来自 Windows 11 x64、iPhone 17 Pro Max 与 iOS 27.2.1。表中区分用户反馈、历次插件真机测试及离线实现。本次独立安装器已通过 Windows 空目录联网配置、取消重试、离线导入、升级及卸载测试，尚未用它在真机上重跑全套操作。
 
 | 内容 | 已验证 | 仍有限制 |
 | --- | --- | --- |
@@ -97,7 +99,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\NekoClip-0.9.4-Setup-x64.exe
 
 ## 源码与许可
 
-[对应源码与依赖](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.1/NekoClip-0.9.4-desktop.1-corresponding-source.zip) · [构建和测试](docs/BUILD.md) · [会话核心](standalone/src/session.rs) · [富文本](standalone/src/rich.rs) · [文件提供器](standalone/helper/) · [独立安装器](installer/)
+[对应源码与依赖](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.2/NekoClip-0.9.4-desktop.2-corresponding-source.zip) · [构建和测试](docs/BUILD.md) · [会话核心](standalone/src/session.rs) · [富文本](standalone/src/rich.rs) · [文件提供器](standalone/helper/) · [独立安装器](installer/)
 
 自有代码采用 [GPL-2.0-only](LICENSE)，另附仅限 [ring 0.17.14 的链接例外](LINKING-EXCEPTION.txt)。第三方声明见[依赖许可](licenses/DEVICE_DEPENDENCIES.txt)、[idevice 许可](licenses/device/idevice.txt)及[版本说明](standalone/NOTICE.txt)。公开安装器不包含 Apple 开发者映像、证书、NekoDrop 宿主或网卡驱动。
 

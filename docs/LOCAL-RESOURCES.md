@@ -1,23 +1,48 @@
-# 准备本地开发资源
+# 首次使用独立版
 
-适用于独立版 0.9.4 和安装器修订 1。GitHub 的安装包可以直接安装 Windows 程序，**不会附送或下载 Apple 开发者映像**。没有匹配材料时，仍可安装、打开资源向导和卸载，无法开始手机同步。
+**适用于 NekoClip 0.9.4 · Windows x64 安装器修订 2。** 新用户可以在首次打开时下载所需的开发资源。Windows 端无需预先安装 Xcode、搭建编译环境或准备旧版完整包。安装器内不包含 Apple 文件。使用旧版安装器时请先[更新到修订 2](https://github.com/Hi-Simon/NekoClip/releases/tag/v0.9.4-desktop.2)。
 
-<p align="center"><img src="resource-guide.png" width="510" alt="首次使用向导可选择开发资源目录或本机完整包"></p>
+<p align="center"><img src="resource-guide.png" width="530" alt="首次使用向导提供同意下载并自动配置、从本机目录导入和从完整包导入三个选项"></p>
 
-## 已有完整包
+## 第一次配对
 
-在安装目录打开 `NekoClip.exe`，选择「选择本机完整包」。下列完整包仅在原来就含有 `ddi` 资源的情况下可用，GitHub 的 Source code 及对应源码归档不含这些文件。
+1. 确认手机运行 **iOS 27.2.1**。本次只更新了 Windows 资源向导，其他系统版本仍会被 0.9.4 客户端拒绝。请先了解[开发者模式的作用和安全影响](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)。若没有开发者模式入口，先解决手机端准备问题，Windows 下载映像不会让手机自动获得该权限。
+2. 安装后启动 `NekoClip.exe`。查看「来源与使用说明」，仅在确认有权使用这些资源时点击「同意下载并自动配置」。程序会自动核对约 17.21 MiB 的六项资源，完成后进入主界面。若已准备好完整资源，下次启动会直接打开主界面。
+3. 两端保持解锁，连接同一可信 Wi-Fi。确认当前网络可信后打开「配对并同步」。在 iPhone 的「设置 → 开发者 → 配对的电脑」中选择 **NekoClip Desktop (Windows)**，在手机上输入电脑显示的配对码。请勿向他人提供这个号码。
+4. 看到已连接后再复制一行普通文字进行首次测试。文件同步可单独启用。手机可能在粘贴之前就请求内容。处理密码、验证码、私人图片或附件前请暂停同步。
+
+**本机准备和设备授权分开进行。** 首次下载会把通用文件保存到安装目录的 `app\ddi`。开启同步后，程序还会按需向 Apple 申请设备个性化签名，并将开发映像临时加载到手机。退出同步时卸载手机上的临时映像不会删除电脑上的通用文件。配对权限超出剪贴板范围，永久撤销时请在手机上移除对应电脑。
+
+## 下载来自哪里
+
+| 文件 | 主来源 | 备用来源 |
+| --- | --- | --- |
+| 27B52 Cryptex 的清单与四项映像文件 | GitHub 社区项目 [doronz88/DeveloperDiskImage 的固定提交](https://github.com/doronz88/DeveloperDiskImage/tree/a9ae4c1c47105d195d860badf04c0e2a835b99d8/PersonalizedImages/Xcode_iOS_DDI_Cryptex) | [GitHub API](https://docs.github.com/en/rest/git/blobs?apiVersion=2022-11-28) 中相同的五个文件对象 |
+| Apple Inc. Root 根证书 | [Apple 开源证书仓库中的固定文件](https://github.com/apple-oss-distributions/security_certificates/blob/686038f6795fcc88f51b86f98f8286dadf678fc1/certificates/roots/B0B1730ECBC7FF4505142C49F1295E6EDA6BCAED7E2C68C5BE91B5A11001F024.cer) | [Apple PKI](https://www.apple.com/certificateauthority/) 的 Apple Inc. Root |
+
+> [!IMPORTANT]
+> 映像由社区仓库托管。项目没有获得向用户授予 Apple 软件使用权的授权。公开下载、文件摘要匹配和设备验证通过均不能证明有使用权。请先核对[适用的 Apple 软件许可](https://www.apple.com/legal/sla/docs/xcode.pdf)及自身授权范围。无法确认时请勿下载或使用。
+
+- [下载程序](../installer/Download.cs)只访问固定 HTTPS 地址，使用 Windows 的 TLS 验证，拒绝重定向。站点会看到 IP 地址及请求的文件。此阶段无需登录 Apple 或 GitHub，不连接手机，不传输设备身份、配对信息或剪贴板内容，根证书仅保存为应用文件。
+- 下载遇到连接中断、限流等情况时，每个文件最多尝试一次备用来源。长度或摘要与内置清单不符时不会启用这些内容。完整性检查独立于下载站点。未设置常驻下载服务、定时检查或后台更新。
+- 已有资源通过校验时不发起下载。缺失或损坏时只请求需要补齐的文件。新文件放在独立临时目录，全部通过检查后才切换到正式目录。取消或失败时保留原目录。中途异常退出后，再次启动可核对上次操作。
+- **网络不可用**　可在网络恢复后点「重试自动配置」，或从本机导入。重试不保证从上次中断的字节继续。遇到 HTTPS 校验提示时请检查系统时间和网络，不要关闭证书验证。
+- **有陌生文件或目录**　向导会停止操作。先退出程序，核对目录里的额外文件并自行留存。请勿将个人文件、开发配对记录或私钥放在安装目录中。
+
+## 离线导入
+
+在安装目录打开 `NekoClip.exe`，选择「从完整包导入」。下列完整包仅在原来就含有 `ddi` 资源的情况下可用，GitHub 的 Source code 及对应源码归档不含这些文件。
 
 | 本机已有的文件 | 向导读取范围 |
 | --- | --- |
 | `NekoClip-0.9.4-Desktop-x64.zip` | 顶层 `ddi/` 的六个文件 |
 | `NekoClip-0.9.4.nekoplugin` | 包内 `ddi/` 的六个文件 |
 | `NekoClip-0.9.4-Windows-x64.zip` | 版本目录中的独立版 ZIP 内的六个文件 |
-| 已解压的独立版目录 | 选择「选择开发资源目录」，指定 `ddi` 本身或它的上级文件夹 |
+| 已解压的独立版目录 | 选择「从本机目录导入」，指定 `ddi` 本身或它的上级文件夹 |
 
 向导只读取固定成员，校验后写入安装目录的 `app\ddi`。包内的 EXE、脚本与其他文件不会执行。导入成功后可以保留原包作为备份。
 
-## 首次使用且没有旧包
+### 从已获许可的开发工具资源准备
 
 1. 通过 [Apple 的 Xcode 资源页](https://developer.apple.com/xcode/resources/)查找自己有权使用的开发工具与组件。需要的开发资源构建为 **27B52**，变体为 **Cryptex**。不要根据 iPhone 系统版本号自行猜测镜像版本。一个名称相似的开发磁盘映像可能属于另一种变体。
 2. 可从[这个版本的开发工具目录解析说明](https://github.com/doronz88/DeveloperDiskImage/blob/a9ae4c1c47105d195d860badf04c0e2a835b99d8/update_ddi.py)核对目录结构。已有的 Xcode 展开资源通常位于 `/Library/Developer/DeveloperDiskImages/iOS_DDI/Restore/`。原始候选包也可能位于 `/Library/Developer/CoreDevice/CandidateDDIs/iOS_DDI.dmg`。向导支持前者的 XML 文件和目录结构，不能直接读取后者的外层 DMG 或 Xcode 的 XIP 安装档。
@@ -32,9 +57,9 @@
    └─ 保留清单在 Info.Path 中指向的四个原始文件和相对目录
 ```
 
-**没有现成资源的 Windows 用户请留意。** 项目未确认 Apple 提供可在 Windows 上直接下载并导入的匹配 27B52 完整包。上面的官方入口便于核对资源来源，不保证该历史构建始终可下载。已有匹配材料后，首次无线配对与日常复制仅使用 Windows 和 iPhone。若暂时无法取得自己有权使用的材料，请先停在向导，勿使用陌生人提供的设备配对记录、个性化票据、私钥或来历不明的安装程序。
+Apple 的开发工具入口不保证历史构建可供下载。目录模式只读取你选择的本机材料。请勿使用陌生人提供的设备配对记录、个性化票据、私钥或安装程序。
 
-## 向导如何核验
+### 导入时的检查
 
 - [资源选择代码](../installer/Launcher.cs)限制为普通本地文件，拒绝网络路径、重解析点、重复的目标成员和不匹配的长度。它不安装证书，不要求输入 Apple 账户，也不联系设备或签名服务器。
 - [Restore 兼容逻辑](../installer/Restore.cs)只处理对应的 XML 清单，禁止外部实体。它在本地副本中为四个 Cryptex 项统一文件名并规范化清单格式。通过完整清单摘要后才按对应本地路径读取数据，所有负载仍须通过原摘要。原目录保持不变。

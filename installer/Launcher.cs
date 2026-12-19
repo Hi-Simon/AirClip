@@ -3,7 +3,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -11,6 +10,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 internal static class LocalFiles
@@ -111,13 +111,14 @@ internal sealed class ResourceFile
     internal readonly string Name;
     internal readonly int Size;
     internal readonly string Digest;
-    internal ResourceFile(string name, int size, string digest)
+    internal readonly string Blob;
+    internal ResourceFile(string name, int size, string digest, string blob)
     {
-        Name = name; Size = size; Digest = digest;
+        Name = name; Size = size; Digest = digest; Blob = blob;
     }
     internal void Length(long count)
     {
-        LocalFiles.Require(Size == 0 ? count > 0 && count <= 8192 : count == Size,
+        LocalFiles.Require(count == Size,
                           "开发资源长度不匹配，请检查 " + Name + "。");
     }
     internal void Verify(string place)
@@ -125,8 +126,14 @@ internal sealed class ResourceFile
         string file = Path.Combine(place, Name);
         LocalFiles.NoLink(file);
         Length(new FileInfo(file).Length);
-        LocalFiles.Require(LocalFiles.Hash(file, Size != 0) == Digest,
+        LocalFiles.Require(LocalFiles.Hash(file, Digest.Length == 96) == Digest,
                            "开发资源校验失败，请检查 " + Name + "。");
+    }
+    internal bool Matches(string place)
+    {
+        string file = Path.Combine(place, Name);
+        if (!LocalFiles.Exists(file)) return false;
+        return new FileInfo(file).Length == Size && LocalFiles.Hash(file, Digest.Length == 96) == Digest;
     }
     internal void Copy(Stream source, long size, string place)
     {
@@ -215,20 +222,13 @@ internal static class LocalAssets
     internal static void Import(string input)
     {
         string source = LocalFiles.Local(input, true);
-        string parent = Path.GetDirectoryName(Location);
-        LocalFiles.Local(parent, false);
-        bool present=LocalFiles.Exists(Location);
-        if (present) Verify(Location);
-        string stage = LocalFiles.NewDirectory(parent, ".ddi-");
-        try
+        // 手动导入时即使本地有效，也要核验用户实际选择的输入。
+        Prepare(delegate(string previous, string stage, CancellationToken token)
         {
-            if (Directory.Exists(source))
-            {
-                Restore.Import(source, stage);
-            }
+            if (Directory.Exists(source)) Restore.Import(source, stage);
             else
             {
-                var ext = Path.GetExtension(source).ToLowerInvariant();
+                string ext = Path.GetExtension(source).ToLowerInvariant();
                 LocalFiles.Require(ext == ".zip" || ext == ".nekoplugin", "请使用本机完整 ZIP 或 .nekoplugin 文件。");
                 using (var stream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
@@ -236,10 +236,96 @@ internal static class LocalAssets
                     FromZip(stream, stage, true);
                 }
             }
-            Verify(stage);
-            if (!present) Directory.Move(stage, Location);
+        }, CancellationToken.None);
+    }
+
+    static string Workspace { get { return Path.Combine(Path.GetDirectoryName(Location), ".nekoclip-assets-v2"); } }
+    const string Stamp = "NekoClip resource preparation v2";
+    static string Journal { get { return Path.Combine(Workspace, "owner.txt"); } }
+    static string Staged { get { return Path.Combine(Workspace, "prepared"); } }
+    static string Previous { get { return Path.Combine(Workspace, "previous"); } }
+    static bool Valid()
+    {
+        if (!LocalFiles.Exists(Location)) return false;
+        LocalFiles.PlainTree(Location, Names, new string[0]);
+        return Product.Resources.All(f => f.Matches(Location));
+    }
+    // 只整理当前应用保留的事务目录。用户资料、额外文件及路径链接一律不动。
+    static void Recover()
+    {
+        if (!LocalFiles.Exists(Workspace)) return;
+        LocalFiles.PlainTree(Workspace, new[] { "owner.txt" }
+            .Concat(Names.Select(n => Path.Combine("prepared", n)))
+            .Concat(Names.Select(n => Path.Combine("previous", n))),
+            new[] { "prepared", "previous" });
+        if (!Directory.EnumerateFileSystemEntries(Workspace).Any()) { LocalFiles.DropDir(Workspace); return; }
+        LocalFiles.Require(LocalFiles.Exists(Journal) && new FileInfo(Journal).Length == Stamp.Length &&
+                           File.ReadAllText(Journal, Encoding.ASCII) == Stamp,
+                           "准备目录含未知文件，已停止。请检查安装目录。");
+        if (LocalFiles.Exists(Previous))
+        {
+            if (!LocalFiles.Exists(Location)) Directory.Move(Previous, Location);
+            else
+            {
+                // 发布成功后的清理中断，先确认最终目录完整，再释放原副本。
+                Verify(Location);
+                Clean(Previous);
+            }
         }
-        finally { Clean(stage); }
+        Clean(Staged);
+        LocalFiles.DropFile(Journal);
+        LocalFiles.DropDir(Workspace);
+    }
+    static T Locked<T>(Func<T> work)
+    {
+        string parent = LocalFiles.Local(Path.GetDirectoryName(Location), false);
+        string key;
+        using (var h = SHA256.Create())
+            key = BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes(parent.ToUpperInvariant())));
+        using (var mutex = new Mutex(false, @"Local\NekoClip.Assets." + key))
+        {
+            bool acquired;
+            try { acquired = mutex.WaitOne(0); } catch (AbandonedMutexException) { acquired = true; }
+            LocalFiles.Require(acquired, "另一个窗口正在准备资源。请稍后重试。");
+            try { Recover(); return work(); }
+            finally { mutex.ReleaseMutex(); }
+        }
+    }
+    internal static bool Ready() { return Locked(Valid); }
+    internal static void Prepare(Action<string,string,CancellationToken> copy, CancellationToken token, bool reuseComplete = false)
+    {
+        Locked(delegate {
+            token.ThrowIfCancellationRequested();
+            bool complete = Valid();
+            if (complete && reuseComplete) return true;
+            Directory.CreateDirectory(Workspace);
+            LocalFiles.NoLink(Workspace);
+            using (var file = new FileStream(Journal, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                byte[] mark = Encoding.ASCII.GetBytes(Stamp);
+                file.Write(mark, 0, mark.Length);
+                file.Flush(true);
+            }
+            try
+            {
+                Directory.CreateDirectory(Staged);
+                LocalFiles.NoLink(Staged);
+                copy(Location, Staged, token);
+                token.ThrowIfCancellationRequested();
+                Verify(Staged);
+                token.ThrowIfCancellationRequested();
+                if (complete) return true;
+                // 所有文件检查完毕才切换。此后有异常或中断，恢复代码会找回原目录。
+                if (LocalFiles.Exists(Location))
+                {
+                    LocalFiles.PlainTree(Location, Names, new string[0]);
+                    Directory.Move(Location, Previous);
+                }
+                Directory.Move(Staged, Location);
+                return true;
+            }
+            finally { Recover(); }
+        });
     }
 }
 
@@ -401,105 +487,11 @@ internal static class Deployment
     }
 }
 
-internal sealed class Assistant : Form
-{
-    readonly Label status = new Label();
-    readonly Button source = new Button(), package = new Button(), launch = new Button();
-    static readonly Color Accent = Color.FromArgb(22, 89, 188);
-    public bool Launch { get; private set; }
-    Label Line(string text, int y, int height, float size, Color color, bool bold)
-    {
-        var line = new Label { Text=text, Left=26, Top=y, Width=522, Height=height,
-            Font = new Font("Microsoft YaHei UI", size, bold ? FontStyle.Bold : FontStyle.Regular),
-            ForeColor=color };
-        Controls.Add(line);
-        return line;
-    }
-    void ActionButton(Button button, int x, int y, int width, string text, bool primary)
-    {
-        button.SetBounds(x,y,width,40);
-        button.Text=text;
-        button.FlatStyle=FlatStyle.Flat;
-        button.FlatAppearance.BorderSize=0;
-        button.BackColor=primary ? Accent : Color.FromArgb(227,238,254);
-        button.ForeColor=primary ? Color.White : Color.FromArgb(20,78,160);
-        Controls.Add(button);
-    }
-    internal Assistant()
-    {
-        Text="NekoClip · 首次使用";
-        Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        StartPosition=FormStartPosition.CenterScreen;
-        Font=new Font("Microsoft YaHei UI",10);
-        AutoScaleDimensions=new SizeF(96,96);
-        AutoScaleMode=AutoScaleMode.Dpi;
-        FormBorderStyle=FormBorderStyle.FixedDialog;
-        MaximizeBox=false;
-        BackColor=Color.White;
-        ClientSize=new Size(576,456);
-        Line("NekoClip   /   Windows x64   ·   " + Product.Version,21,30,10,Accent,true);
-        Line("准备 iPhone 开发资源",53,43,18,Color.FromArgb(16,47,86),true);
-        Line("本版要求 iOS 27.2.1 和开发者模式。请从本机导入有权使用的资源，完成后再启动独立版。",102,56,10,Color.FromArgb(37,56,79),false);
-        Line("已有旧版可选择独立 ZIP、总包或完整插件文件。首次使用请选择含六个匹配文件的 ddi 文件夹。GitHub 源码包不含开发资源。",159,76,10,Color.FromArgb(37,56,79),false);
-        ActionButton(source,26,236,246,"选择开发资源目录",false);
-        ActionButton(package,288,236,262,"选择本机完整包",false);
-        status.SetBounds(26,291,524,70);
-        status.ForeColor=Color.FromArgb(43,76,124);
-        status.Text="只核对和复制六个已知文件。不会安装证书、连接手机或上传资料。";
-        Controls.Add(status);
-        ActionButton(launch,26,365,524,"启动 NekoClip",true);
-        Line("开发配对权限大于剪贴板同步，请仅用于本人设备。",416,32,9,Color.FromArgb(81,101,129),false).Width=355;
-        var help=new LinkLabel { Text="如何准备资源？", Left=398,Top=416,Width=152,Height=30,LinkColor=Accent,
-                                Font=new Font("Microsoft YaHei UI",9),TextAlign=ContentAlignment.TopRight };
-        help.LinkClicked+=delegate {
-            MessageBox.Show(this,
-                "请准备本版匹配的 Apple 27B52 Cryptex 开发文件，将它们与 Apple Inc. Root 证书放在同一目录。\n\n"+
-                "BuildManifest.plist\nImage.dmg\nImage.dmg.cryptex_info\nImage.dmg.root_hash\nImage.dmg.trustcache\nAppleIncRootCertificate.cer\n\n"+
-                "请参阅安装目录的 START.txt 与 GitHub 项目的资源说明。缺少匹配文件时可以完成安装，但无法开始同步。",
-                "首次准备本地开发资源",MessageBoxButtons.OK,MessageBoxIcon.Information);
-        };
-        Controls.Add(help);
-        launch.Enabled=false;
-        launch.BackColor=Color.FromArgb(228,234,243);
-        launch.Click+=delegate { Launch=true; Close(); };
-        source.Click+=delegate {
-            using(var d=new FolderBrowserDialog { Description="选择本机 ddi 文件夹或其上级目录", ShowNewFolderButton=false })
-                if(d.ShowDialog(this)==DialogResult.OK) ReadLocal(d.SelectedPath);
-        };
-        package.Click+=delegate {
-            using(var d=new OpenFileDialog { Filter="本机完整包 (*.zip;*.nekoplugin)|*.zip;*.nekoplugin",CheckFileExists=true,Multiselect=false,RestoreDirectory=true })
-                if(d.ShowDialog(this)==DialogResult.OK) ReadLocal(d.FileName);
-        };
-        if (LocalFiles.Exists(LocalAssets.Location)) ReadLocal(null);
-    }
-    void ReadLocal(string path)
-    {
-        try
-        {
-            UseWaitCursor=true;
-            if(path!=null) LocalAssets.Import(path);
-            LocalAssets.Verify(LocalAssets.Location);
-            status.Text="6 项资源均已核验。可以启动独立版，在主界面确认网络并开启同步。";
-            status.ForeColor=Color.FromArgb(0,103,75);
-            source.Enabled=package.Enabled=false;
-            launch.Enabled=true;
-            launch.BackColor=Accent;
-        }
-        catch(Exception ex)
-        {
-            launch.Enabled=false;
-            status.Text=Entry.Summary(ex);
-            status.ForeColor=Color.FromArgb(162,54,18);
-        }
-        finally { UseWaitCursor=false; }
-    }
-}
-
 internal static class Entry
 {
     internal static string Summary(Exception err)
     {
-        if(err is InvalidDataException && err.Message.Length <= 100) return err.Message;
+        if((err is FetchFailure || err is InvalidDataException) && err.Message.Length <= 100) return err.Message;
         if(err is FileNotFoundException || err is DirectoryNotFoundException)
             return "没有找到全部六项文件。请选择包含 BuildManifest.plist 和 Image.dmg 的完整资源目录。";
         if(err is UnauthorizedAccessException) return "目录不可写，请用普通用户在个人目录中安装。";
@@ -521,7 +513,7 @@ internal static class Entry
                 if (args.Length==2 && (args[0]=="--install" || args[0]=="--uninstall"))
                     LocalFiles.Require(String.Equals(limited, args[1], StringComparison.OrdinalIgnoreCase), "测试目标不符。");
                 else
-                    LocalFiles.Require(args.Length>0 && (args[0]=="--verify" || args[0]=="--import") &&
+                    LocalFiles.Require(args.Length>0 && (args[0]=="--verify" || args[0]=="--import" || args[0]=="--prepare-resources") &&
                                  String.Equals(limited, LocalFiles.Home, StringComparison.OrdinalIgnoreCase), "测试操作超出范围。");
             }
             if(args.Length==2 && args[0]=="--install") { Deployment.Install(args[1]); return 0; }
@@ -530,19 +522,26 @@ internal static class Entry
             if(args.Length==2 && args[0]=="--import") { LocalAssets.Import(args[1]); return 0; }
             if(args.Length==1 && args[0]=="--verify") { LocalAssets.Verify(LocalAssets.Location); return 0; }
             if(args.Length==1 && args[0]=="--shortcut") { Shortcut.Create(); return 0; }
+            // 显式的无界面资源准备入口。只处理内置来源和本安装目录，永不启动同步或访问手机。
+            if(args.Length==1 && args[0]=="--prepare-resources")
+            {
+                Download.Prepare(CancellationToken.None, null);
+                return 0;
+            }
             bool guide=args.Length==1 && args[0]=="--guide";
             LocalFiles.Require(guide || args.Length==0, "未知参数。");
-            if(guide || !LocalFiles.Exists(LocalAssets.Location))
+            bool ready=LocalAssets.Ready();
+            if(guide || !ready)
             {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                using(var form=new Assistant())
+                using(var form=new Assistant(ready))
                 {
                     form.ShowDialog();
                     if(!form.Launch) return 0;
                 }
             }
-            LocalAssets.Verify(LocalAssets.Location);
+            if (guide || !ready) LocalAssets.Verify(LocalAssets.Location);
             string path=Path.Combine(LocalFiles.Home,LocalFiles.Main);
             using(Process p=Process.Start(new ProcessStartInfo(path) {
                 WorkingDirectory=Path.GetDirectoryName(path),UseShellExecute=false
@@ -552,6 +551,8 @@ internal static class Entry
         {
             if(args.Length==0 || (args.Length==1 && (args[0]=="--guide" || args[0]=="--shortcut")))
                 MessageBox.Show(Summary(err),"NekoClip",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            if (err is FetchFailure) return 12;
+            if (err is InvalidDataException && args.Length==1 && args[0]=="--prepare-resources") return 13;
             return 8;
         }
     }
