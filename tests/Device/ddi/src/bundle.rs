@@ -1,41 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! 只接受固定提交中的 27B52。清单里的任意路径都不能直接用于读文件。
+//! 只接受本地目录表核准的映像。清单里的任意路径都不能直接用于读文件。
 use super::Check;
 use idevice::cryptexd::Cryptex1Assets;
 use plist::{Dictionary, Value};
 use sha2::{Digest, Sha256, Sha384};
 use std::{fs::File, io::Read, path::Path};
 
-pub const ID: &str = "com.apple.MobileAsset.DDI";
-pub const VERSION: &str = "27.2.52.0";
-pub const ROOT_SHA: &str = "B0B1730ECBC7FF4505142C49F1295E6EDA6BCAED7E2C68C5BE91B5A11001F024";
-const FILES: [(&str, usize, &str); 5] = [
-    (
-        "BuildManifest.plist",
-        804097,
-        "565DF5C2308871121C634151194C626C13C148EE0D6B2F83795386EAABC3C8EFB1079E5ED636470A6FA70E605C293F18",
-    ),
-    (
-        "Image.dmg.cryptex_info",
-        428,
-        "852A4CF24B6D4B4BF942C31DA88BCA938F6E5F8B4F661096B80B4411944FA53485F3B2A1CE0F160348BBFA91D9D43B36",
-    ),
-    (
-        "Image.dmg.root_hash",
-        229,
-        "326E563A2AFB2CDB5365F77DC6834B82BCB3982809E8DDA2DF1416C8887DAD295A42D22E28CFBE3703609556CA361B5C",
-    ),
-    (
-        "Image.dmg.trustcache",
-        1851,
-        "B6A8BBADBD2F90A09215FE6CE61E7AE37EAA4C1914098120AE714BFF4095E4A9837C768C925959FBFDB82ADC81C000D1",
-    ),
-    (
-        "Image.dmg",
-        17239040,
-        "BFC0F37B6ACED0DAC290B870C7813EB4B2656ACAA3E69238AB6AF24CAEB52581190DD3011F622F61A8F06A31D8AD04A7",
-    ),
-];
+#[path = "catalog.rs"]
+#[allow(dead_code)]
+pub mod catalog;
+use catalog::{Artifact, BUILD, CRYPTEX as FILES, ROOT};
+pub use catalog::{ID, VERSION};
 
 fn read(path: &Path, name: &str, max: usize) -> Check<Vec<u8>> {
     let source = path.join(name);
@@ -56,15 +31,20 @@ fn read(path: &Path, name: &str, max: usize) -> Check<Vec<u8>> {
 }
 
 pub fn root(dir: &Path) -> Check<Vec<u8>> {
-    let cert = read(dir, "AppleIncRootCertificate.cer", 8192)?;
-    if format!("{:X}", Sha256::digest(&cert)) != ROOT_SHA {
+    let cert = read(dir, ROOT.name, ROOT.size)?;
+    if format!("{:X}", Sha256::digest(&cert)) != ROOT.digest {
         return Err("Apple PKI 官方根证书指纹不匹配");
     }
     Ok(cert)
 }
 
 fn pinned(dir: &Path, index: usize, expected: Option<&[u8]>) -> Check<Vec<u8>> {
-    let (name, size, digest) = FILES[index];
+    pinned_file(dir, FILES[index], expected)
+}
+pub(crate) fn pinned_file(dir: &Path, item: Artifact, expected: Option<&[u8]>) -> Check<Vec<u8>> {
+    let Artifact {
+        name, size, digest, ..
+    } = item;
     let data = read(dir, name, size)?;
     // 只计算一次 SHA-384，同时校对项目固定值和已验证的映像清单。
     let hash = Sha384::digest(&data);
@@ -83,7 +63,7 @@ pub fn assets(dir: &Path) -> Check<Cryptex1Assets> {
     if manifest
         .get("ProductBuildVersion")
         .and_then(Value::as_string)
-        != Some("27B52")
+        != Some(BUILD)
     {
         return Err("开发者映像构建不符");
     }
@@ -102,7 +82,7 @@ pub fn assets(dir: &Path) -> Check<Cryptex1Assets> {
             .get("Info")
             .and_then(Value::as_dictionary)
             .ok_or("缺少组件信息")?;
-        if attrs.get("Path").and_then(Value::as_string) != Some(FILES[i].0)
+        if attrs.get("Path").and_then(Value::as_string) != Some(FILES[i].name)
             || attrs.get("Personalize").and_then(Value::as_boolean) != Some(personal)
         {
             return Err("组件路径或签名标记不一致");

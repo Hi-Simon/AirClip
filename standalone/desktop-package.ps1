@@ -8,8 +8,8 @@ $ErrorActionPreference='Stop'
 $version=(Get-Content -LiteralPath "$PSScriptRoot/plugin.json" -Raw |ConvertFrom-Json).version
 if($version -cne '0.9.4'){throw '请先同步发行版本'}
 $dist=Join-Path $root 'dist'
-$dir=Join-Path $dist "NekoClip-$version-Desktop"
-$out="$dir-x64.zip"
+$dir=Join-Path $dist "NekoClip-$version-Desktop-Auto"
+$out=Join-Path $dist "NekoClip-$version-Desktop-x64.zip"
 . "$PSScriptRoot/release.ps1"
 $original=Join-Path $release 'nekoclip-desktop.exe'
 $inputFiles=[ordered]@{
@@ -21,10 +21,6 @@ $inputFiles=[ordered]@{
     'licenses/idevice.txt'="$root/licenses/device/idevice.txt"
     'licenses/dependencies.txt'="$root/licenses/DEVICE_DEPENDENCIES.txt"
 }
-$null=& "$root/scripts/ddi-assets.ps1"
-foreach($name in @('BuildManifest.plist','Image.dmg.cryptex_info','Image.dmg.root_hash','Image.dmg.trustcache','Image.dmg','AppleIncRootCertificate.cer')){
-    $inputFiles["ddi/$name"]=Join-Path $workspace ".private/ddi/$name"
-}
 if((Get-Item -LiteralPath $original -Force).Length -gt 5000000){throw '独立版 EXE 超过 5 MB'}
 if(!$VerifyOnly){$null=[IO.Directory]::CreateDirectory($dist)}
 function Assert-NekoFolder([string]$Place){
@@ -32,13 +28,13 @@ function Assert-NekoFolder([string]$Place){
     if(!$folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw '输出目录异常'}
 }
 Assert-NekoFolder $dist
-foreach($sub in @('','licenses','ddi')){
+foreach($sub in @('','licenses')){
     $place=if($sub){Join-Path $dir $sub}else{$dir}
     if(!$VerifyOnly){$null=[IO.Directory]::CreateDirectory($place)}
     Assert-NekoFolder $place
     foreach($item in Get-ChildItem -LiteralPath $place -Force){
         $name=[IO.Path]::GetRelativePath($dir,$item.FullName).Replace('\','/')
-        if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($item.PSIsContainer -and $name -notin @('licenses','ddi')) -or (!$item.PSIsContainer -and !$inputFiles.Contains($name))){throw '独立版文件夹不为空且含有未知文件，停止构建'}
+        if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($item.PSIsContainer -and $name -notin @('licenses')) -or (!$item.PSIsContainer -and !$inputFiles.Contains($name))){throw '独立版文件夹不为空且含有未知文件，停止构建'}
     }
 }
 $hashes=[ordered]@{}

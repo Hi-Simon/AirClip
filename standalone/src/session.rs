@@ -733,7 +733,7 @@ pub(crate) async fn run(
                         }else if serve && bridge::document_allowed(){
                             crate::ipc::status("文件未交付 · 请核对解锁、文件格式和网络后重新复制","warn","pause");
                         }else if bridge::document_allowed(){
-                            crate::ipc::status("已连接 iPhone · 双向同步中","ok","pause");
+                            crate::ipc::connected();
                         }
                     }
                     break;

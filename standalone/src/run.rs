@@ -3,9 +3,7 @@
 use crate::{
     Fault, LIMIT, Result, abi, apple,
     binding::Scope,
-    bridge, bundle,
-    device::{self, State},
-    engine, enroll,
+    bridge, bundle, device, engine, enroll,
     gate::{self, Plan},
     interactive, ipc,
     lan::Lan,
@@ -15,10 +13,7 @@ use crate::{
     session::{Config, Signals},
     vault, win,
 };
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
 
 const RETRY: Duration = Duration::from_secs(4);
@@ -32,17 +27,6 @@ fn check() -> Result<()> {
         Ok(())
     }
 }
-fn assets() -> Result<PathBuf> {
-    let exe = std::env::current_exe().map_err(|_| Fault::NeedsAssets)?;
-    let dir = exe.parent().ok_or(Fault::NeedsAssets)?.join("ddi");
-    if !dir
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-    {
-        return Err(Fault::NeedsAssets);
-    }
-    Ok(dir)
-}
 pub(crate) fn config() -> Config {
     Config {
         send: true,
@@ -52,26 +36,29 @@ pub(crate) fn config() -> Config {
     }
 }
 
-async fn start_image(
-    scope: Scope,
-) -> Result<(
-    crate::endpoint::Connected,
-    idevice::cryptexd::CryptexInstallRequest,
-)> {
-    let dir = assets()?;
+enum Install {
+    Existing,
+    Cryptex(idevice::cryptexd::CryptexInstallRequest),
+    Personalized(device::personalized::Prepared),
+}
+fn image_error(e: &'static str) -> Fault {
+    match e {
+        device::OCCUPIED => Fault::ExistingImage,
+        device::personalized::DIFFERENT => Fault::HardwareMismatch,
+        "Apple 未返回成功的个性化签名" => Fault::TicketRejected,
+        _ => Fault::ImageFailed,
+    }
+}
+async fn start_image(scope: Scope) -> Result<(crate::endpoint::Connected, Install)> {
+    use crate::{
+        bundle::catalog::ImageKind,
+        compat::{Phone, Route},
+        images::{self, Portion},
+    };
     check()?;
     let mut conn = device::open(scope).await?;
+    let phone = Phone::identify(&mut conn).await?;
     check()?;
-    if conn.state().await.map_err(|_| Fault::ImageFailed)? != State::Absent
-        || conn.mounted().await.map_err(|_| Fault::ImageFailed)?
-        || conn.board_visible()
-    {
-        return Err(Fault::ExistingImage);
-    }
-    ipc::status("正在核对开发者映像并向 Apple 申请签名", "neutral", "pause");
-    let images = bundle::assets(&dir).map_err(|_| Fault::NeedsAssets)?;
-    bundle::root(&dir).map_err(|_| Fault::NeedsAssets)?;
-    apple::check_fields(&images).map_err(|_| Fault::NeedsAssets)?;
     let valid = || {
         check().map_err(|_| "已停止签名")?;
         scope
@@ -79,16 +66,114 @@ async fn start_image(
             .map(|_| ())
             .map_err(|_| "配对或当前网络已改变")
     };
-    let req = conn
-        .prepare_guarded(&dir, images, valid, valid)
+    ipc::identified(phone.release.to_string());
+    let selected = match phone.route(&conn)? {
+        Route::Existing => {
+            // 不接管其他程序或系统已发布的服务。后续仍核对剪贴板服务声明、身份、权限和锁屏状态。
+            ipc::status(
+                &format!("iOS {} · 检查已有剪贴板服务", phone.release),
+                "neutral",
+                "pause",
+            );
+            return Ok((conn, Install::Existing));
+        }
+        Route::Image(kind) => kind,
+    };
+    let mut identity = None;
+    let mut kind = selected;
+    if selected == ImageKind::Personalized {
+        conn.personal_empty().await.map_err(image_error)?;
+        ipc::status(
+            &format!("iOS {} · 正在匹配机型和映像清单", phone.release),
+            "neutral",
+            "pause",
+        );
+        let dir = images::prepare(scope, phone.release, kind, Portion::Manifest).await?;
+        check()?;
+        scope.record()?;
+        match conn.match_personal(&dir, &phone.product).await {
+            Ok(row) => identity = Some(row),
+            // 只有清单确实没有该硬件且系统和服务都支持通用映像时才换路径。
+            // 网络、信任、文件完整性或 Apple 签名检查失败一律不会引发切换。
+            Err(device::personalized::DIFFERENT) if phone.can_use_generic(&conn) => {
+                kind = ImageKind::Cryptex
+            }
+            Err(err) => return Err(image_error(err)),
+        }
+    }
+    if kind == ImageKind::Cryptex {
+        conn.preconditions().await.map_err(image_error)?;
+    }
+    ipc::status(
+        &format!("iOS {} · 核验 {} 映像", phone.release, kind.name()),
+        "neutral",
+        "pause",
+    );
+    let dir = images::prepare(scope, phone.release, kind, Portion::All).await?;
+    check()?;
+    scope.record()?;
+    if !crate::endpoint::unlocked(&mut conn.lock).await? {
+        return Err(Fault::Locked);
+    }
+    if !device::developer_enabled(&mut conn.lock)
         .await
-        .map_err(|_| Fault::ImageFailed)?;
-    conn.preconditions()
-        .await
-        .map_err(|_| Fault::ExistingImage)?;
+        .map_err(|_| Fault::Disconnected)?
+    {
+        return Err(Fault::Incompatible);
+    }
+    if Phone::identify(&mut conn).await? != phone {
+        return Err(Fault::WrongPhone);
+    }
+    ipc::status(
+        &format!(
+            "iOS {} · 正在核对 {} 个性化签名",
+            phone.release,
+            kind.name()
+        ),
+        "neutral",
+        "pause",
+    );
+    let req = match (kind, identity) {
+        (ImageKind::Cryptex, None) => {
+            let images = bundle::assets(&dir).map_err(|_| Fault::AssetMismatch)?;
+            bundle::root(&dir).map_err(|_| Fault::AssetMismatch)?;
+            apple::check_fields(&images).map_err(|_| Fault::AssetMismatch)?;
+            let request = conn
+                .prepare_guarded(&dir, images, valid, valid)
+                .await
+                .map_err(image_error)?;
+            conn.preconditions().await.map_err(image_error)?;
+            Install::Cryptex(request)
+        }
+        (ImageKind::Personalized, Some(row)) => Install::Personalized(
+            conn.prepare_personal(&dir, row, valid)
+                .await
+                .map_err(image_error)?,
+        ),
+        _ => return Err(Fault::Internal),
+    };
     scope.current()?;
     check()?;
     Ok((conn, req))
+}
+async fn send_image(
+    phone: &mut crate::endpoint::Connected,
+    request: Install,
+    receipt: Receipt,
+) -> crate::Check<()> {
+    let scope = phone.link.scope;
+    let allowed = || {
+        check().map_err(|_| "已停止加载")?;
+        receipt.validate().map_err(|_| "恢复回执发生变化")?;
+        scope.record().map_err(|_| "原连接已变更")?;
+        Ok(())
+    };
+    allowed()?;
+    match request {
+        Install::Cryptex(req) => phone.load(req).await,
+        Install::Personalized(req) => phone.load_personal(req, allowed).await,
+        Install::Existing => Err("现有服务无需加载"),
+    }
 }
 
 async fn interrupted(signals: &Signals) {
@@ -117,12 +202,19 @@ async fn enroll_one(lan: Lan, signals: &Signals) -> Result<()> {
         r=Box::pin(enroll::pair(lan))=>r.map_err(|_|Fault::Trust)
     }
 }
-async fn stream(scope: Scope, record: Receipt, signals: &Signals) -> Result<()> {
+async fn stream(scope: Scope, record: Option<Receipt>, signals: &Signals) -> Result<()> {
     let phone = device::open(scope).await?;
-    record.validate()?;
     check()?;
-    if !record.owned_by(Some(record), scope.digest) {
-        return Err(Fault::RecoveryPending);
+    if let Some(owner) = record {
+        owner.validate()?;
+        if !owner.owned_by(Some(owner), scope.digest) {
+            return Err(Fault::RecoveryPending);
+        }
+    } else {
+        Receipt::vacant()?;
+        if !phone.board_visible() {
+            return Err(Fault::ClipboardMissing);
+        }
     }
     struct Files;
     impl Drop for Files {
@@ -136,7 +228,7 @@ async fn stream(scope: Scope, record: Receipt, signals: &Signals) -> Result<()> 
     let _codecs = crate::pixels::CodecSession::begin();
     let win = win::Listener::start().ok_or(Fault::ClipboardOpen)?;
     bridge::attach(win.handle());
-    let result = Box::pin(engine::run(phone, config(), bridge::host, signals)).await;
+    let result = Box::pin(engine::run(phone, config(), bridge::host, signals, record)).await;
     drop(win);
     result
 }
@@ -144,7 +236,7 @@ async fn ensure_image(
     lan: Lan,
     signals: &Signals,
     live: &mut Option<Receipt>,
-) -> Result<(Scope, Receipt)> {
+) -> Result<(Scope, Option<Receipt>)> {
     check()?;
     let scope = Scope::local(lan.index, None)?;
     if scope.lan != lan {
@@ -156,12 +248,20 @@ async fn ensure_image(
         let (mut phone, req) = tokio::select! {
             biased;
             _=interrupted(signals)=>return Err(Fault::Denied),
-            r=timeout(Duration::from_secs(85),Box::pin(start_image(scope)))=>r.map_err(|_|Fault::Expired)??,
+            r=timeout(Duration::from_secs(360),Box::pin(start_image(scope)))=>r.map_err(|_|Fault::Expired)??,
         };
         check()?;
         scope.record()?;
         // 提交前同步落盘。出现中断时，同一个插件下次启动可用独立新连接复核。
-        let record = Receipt::reserve(scope)?;
+        let personal = match &req {
+            Install::Existing => {
+                phone.close().await;
+                return Ok((scope, None));
+            }
+            Install::Cryptex(_) => None,
+            Install::Personalized(prepared) => Some(prepared.fingerprint()),
+        };
+        let record = Receipt::reserve_image(scope, personal)?;
         ipc::status(
             "正在临时加载开发者映像，请保持 iPhone 解锁",
             "neutral",
@@ -172,7 +272,7 @@ async fn ensure_image(
         let loaded = tokio::select! {
             biased;
             _=interrupted(signals)=>false,
-            result=timeout(Duration::from_secs(150),Box::pin(phone.load(req)))=>matches!(result,Ok(Ok(()))),
+            result=timeout(Duration::from_secs(150),Box::pin(send_image(&mut phone,req,record)))=>matches!(result,Ok(Ok(()))),
         };
         if !loaded {
             return Err(Fault::ImageFailed);
@@ -187,7 +287,7 @@ async fn ensure_image(
         return Err(Fault::RecoveryPending);
     }
     check()?;
-    Ok((scope, record))
+    Ok((scope, Some(record)))
 }
 async fn cycle(lan: Lan, signals: &Signals, live: &mut Option<Receipt>) -> Result<()> {
     let (scope, record) = ensure_image(lan, signals, live).await?;
@@ -227,9 +327,19 @@ fn next(p: Plan, pending: bool, live: bool) -> Work {
 }
 fn issue(code: Fault) -> &'static str {
     match code {
-        Fault::Incompatible => "请核对 iOS 27.2.1 和开发者模式",
+        Fault::Incompatible => "请确认手机已开启开发者模式",
+        Fault::InvalidRelease => "未能确认 iOS 系统版本，请解锁后重连",
+        Fault::LegacyRelease => "此无线开发连接需要 iOS 17 或更高版本",
+        Fault::UnsupportedServices => "手机未公布所需开发服务，未加载映像",
+        Fault::HardwareMismatch => "没有适用于这部 iPhone 的开发映像，请检查更新",
+        Fault::AssetDownload if ipc::local().is_none() => {
+            "资源下载失败，请检查网络或用本机 LocalImages 包"
+        }
+        Fault::AssetDownload => "开发资源下载失败，请检查 GitHub 连接后重试",
+        Fault::AssetMismatch => "开发资源或清单校验失败，未使用该文件",
+        Fault::TicketRejected => "Apple 未批准本次映像签名，请检查系统与映像兼容性",
         Fault::ExistingImage => "检测到已有的开发者映像，未改动。请先结束其他调试会话",
-        Fault::NeedsAssets => "映像材料缺失或校验失败，请用本机完整包重装",
+        Fault::NeedsAssets => "无法读写开发资源，请检查本机缓存目录和可用空间",
         Fault::InUse => "已有会话，请先停止其他 NekoClip 实例",
         Fault::WirelessBinding if ipc::local().is_some() => "当前网络不可用，等待网络恢复",
         Fault::WirelessBinding => "当前网络不可用，等待 NekoDrop 更新网络",
@@ -238,6 +348,7 @@ fn issue(code: Fault) -> &'static str {
         Fault::Offline | Fault::Disconnected | Fault::Expired => "等待同一局域网内的已配对 iPhone",
         Fault::RecoveryPending => "待复核映像，请在原网络解锁手机。无法恢复时请重启手机后重试",
         Fault::ClipboardMissing | Fault::ClipboardOpen => "剪贴板服务未就绪，请检查两端状态",
+        Fault::SessionSpent => "临时映像已消失，正在重新核对",
         Fault::ImageFailed => "临时映像准备失败，请检查开发者模式与 Apple 连接",
         Fault::Denied => "授权或桌面状态发生变化，已暂停",
         _ => "连接未完成，请稍后再试",
@@ -436,7 +547,10 @@ pub fn serve() -> bool {
             continue;
         }
         let err = result.err().unwrap_or(Fault::Disconnected);
-        if matches!(err, Fault::ClipboardMissing | Fault::ClipboardOpen) {
+        if matches!(
+            err,
+            Fault::ClipboardMissing | Fault::ClipboardOpen | Fault::SessionSpent
+        ) {
             misses += 1
         } else {
             misses = 0
@@ -448,10 +562,21 @@ pub fn serve() -> bool {
                 | Fault::Trust
                 | Fault::WrongPhone
                 | Fault::Incompatible
+                | Fault::InvalidRelease
+                | Fault::LegacyRelease
+                | Fault::UnsupportedServices
+                | Fault::HardwareMismatch
+                | Fault::AssetDownload
+                | Fault::AssetMismatch
+                | Fault::TicketRejected
                 | Fault::ImageFailed
                 | Fault::Internal
         );
-        if fatal || err == Fault::RecoveryPending || misses > 3 {
+        if fatal
+            || err == Fault::RecoveryPending
+            || (err == Fault::SessionSpent && misses == 2)
+            || misses > 3
+        {
             live = None;
             if fatal || misses > 3 {
                 paused_after_error = Some(issue(err))

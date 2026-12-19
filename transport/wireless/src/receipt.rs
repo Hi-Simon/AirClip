@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 
 const LEGACY: &[u8; 8] = b"NCLAN01\0";
 const MAGIC: &[u8; 8] = b"NCLAN02\0";
+const PERSONAL: &[u8; 8] = b"NCLAN03\0";
 const PENDING: &str = "wireless-ddi.pending";
 const BAD: Fault = Fault::RecoveryPending;
 const FOUR_HOURS: u64 = 14_400;
@@ -62,34 +63,64 @@ pub struct Receipt {
     pub binding: [u8; 32],
     started: u64,
     peer: Option<[u8; 32]>,
+    // 只持久化本次已签名 Personalized 映像的票据摘要，旧版 Cryptex 回执字节不变。
+    pub personal: Option<[u8; 32]>,
 }
 impl Receipt {
     fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut result = Zeroizing::new(Vec::with_capacity(84 + bundle::VERSION.len()));
-        result.extend_from_slice(if self.peer.is_some() { MAGIC } else { LEGACY });
+        result.extend_from_slice(if self.personal.is_some() {
+            PERSONAL
+        } else if self.peer.is_some() {
+            MAGIC
+        } else {
+            LEGACY
+        });
         result.extend_from_slice(&self.interface.to_le_bytes());
         result.extend_from_slice(&self.started.to_le_bytes());
         result.extend_from_slice(&self.binding);
         if let Some(peer) = self.peer {
             result.extend_from_slice(&peer);
         }
-        result.extend_from_slice(bundle::VERSION.as_bytes());
+        if let Some(signature) = self.personal {
+            result.extend_from_slice(&signature);
+            result.extend_from_slice(bundle::catalog::BUILD.as_bytes());
+        } else {
+            result.extend_from_slice(bundle::VERSION.as_bytes());
+        }
         result
     }
     fn decode(blob: &[u8], clock: u64) -> Result<Self> {
         let (end, peer) = match blob.get(..8) {
             Some(header) if header == LEGACY => (52, None),
-            Some(header) if header == MAGIC => (
+            Some(header) if header == MAGIC || header == PERSONAL => (
                 84,
                 Some(blob.get(52..84).ok_or(BAD)?.try_into().map_err(|_| BAD)?),
             ),
             _ => return Err(BAD),
         };
-        if blob.get(end..) != Some(bundle::VERSION.as_bytes()) {
-            return Err(BAD);
-        }
+        let personal = if blob.starts_with(PERSONAL) {
+            if blob.get(end + 32..) != Some(bundle::catalog::BUILD.as_bytes()) {
+                return Err(BAD);
+            }
+            let digest = blob
+                .get(end..end + 32)
+                .ok_or(BAD)?
+                .try_into()
+                .map_err(|_| BAD)?;
+            if digest == [0u8; 32] {
+                return Err(BAD);
+            }
+            Some(digest)
+        } else {
+            if blob.get(end..) != Some(bundle::VERSION.as_bytes()) {
+                return Err(BAD);
+            }
+            None
+        };
         let row = Self {
             peer,
+            personal,
             interface: u32::from_le_bytes(blob[8..12].try_into().map_err(|_| BAD)?),
             started: u64::from_le_bytes(blob[12..20].try_into().map_err(|_| BAD)?),
             binding: blob[20..52].try_into().map_err(|_| BAD)?,
@@ -133,8 +164,16 @@ impl Receipt {
             _ => Err(BAD),
         }
     }
+    #[allow(dead_code)]
     pub fn reserve(scope: Scope) -> Result<Self> {
+        Self::reserve_image(scope, None)
+    }
+    pub fn reserve_image(scope: Scope, personal: Option<[u8; 32]>) -> Result<Self> {
+        if personal == Some([0; 32]) {
+            return Err(BAD);
+        }
         let value = Self {
+            personal,
             interface: scope.lan.index,
             binding: scope.digest,
             peer: Some(scope.recovery_peer),
@@ -186,10 +225,24 @@ mod tests {
     fn only_accept_complete_current_scoped_image_receipts() {
         let receipt = Receipt {
             interface: 14,
+            personal: None,
             binding: [8; 32],
             peer: Some([9; 32]),
             started: 100,
         };
+        let personal = Receipt {
+            personal: Some([42; 32]),
+            ..receipt
+        };
+        let mut packed = personal.encode();
+        assert!(packed.starts_with(PERSONAL));
+        assert!(Receipt::decode(&packed, 110) == Ok(personal));
+        assert!(!personal.owned_by(Some(receipt), personal.binding));
+        for n in 0..packed.len() {
+            assert!(Receipt::decode(&packed[..n], 110).is_err())
+        }
+        packed[84..116].fill(0);
+        assert!(Receipt::decode(&packed, 110).is_err());
         let mut raw = receipt.encode();
         let sealed = vault::dpapi(&raw, true).unwrap();
         let clear = vault::dpapi(&sealed, false).unwrap();
@@ -203,7 +256,13 @@ mod tests {
         assert!(stale.owned_by(Some(receipt), [8; 32]));
         assert!(!stale.owned_by(None, [8; 32]));
         assert!(!stale.owned_by(Some(receipt), [7; 32]));
-        assert!(!stale.owned_by(Some(Receipt { started: 99, ..receipt }), [8; 32]));
+        assert!(!stale.owned_by(
+            Some(Receipt {
+                started: 99,
+                ..receipt
+            }),
+            [8; 32]
+        ));
         raw[20..52].fill(0);
         assert!(Receipt::decode(&raw, 110).is_err());
         raw[20] = 5;
@@ -214,6 +273,7 @@ mod tests {
     fn scope_and_time_never_expand_removal_rights() {
         let current = Receipt {
             interface: 3,
+            personal: None,
             started: 500,
             binding: [7; 32],
             peer: Some([6; 32]),

@@ -29,6 +29,13 @@ pub(crate) enum Fault {
     InUse = 21,
     ExistingImage = 22,
     NeedsAssets = 23,
+    InvalidRelease = 24,
+    LegacyRelease = 25,
+    UnsupportedServices = 26,
+    HardwareMismatch = 27,
+    AssetDownload = 28,
+    AssetMismatch = 29,
+    TicketRejected = 30,
 }
 pub(crate) type Result<T> = std::result::Result<T, Fault>;
 

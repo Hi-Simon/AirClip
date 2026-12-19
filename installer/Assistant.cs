@@ -43,7 +43,7 @@ internal sealed class Assistant : Form
     internal Assistant(bool alreadyReady)
     {
         ready=alreadyReady;
-        Text="NekoClip · 首次使用";
+        Text="NekoClip · 预先准备资源";
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         StartPosition=FormStartPosition.CenterScreen;
         Font=new Font("Microsoft YaHei UI",10);
@@ -56,8 +56,8 @@ internal sealed class Assistant : Form
         KeyPreview=true;
 
         Line("NekoClip    /    Windows  x64      ·      " + Product.Version,20,26,10,Accent,true);
-        Line(ready ? "开发资源已就绪" : "准备 iPhone 开发资源",51,44,18,TextColor,true);
-        Line("仅支持 iOS 27.2.1。就绪后可在主界面打开「配对并同步」。",102,34,10,TextColor,false);
+        Line(ready ? "Cryptex 资源已就绪" : "预先准备 Cryptex 映像",51,44,18,TextColor,true);
+        Line("此工具供预下载或导入。正常启动后会按手机选择映像。",102,34,10,TextColor,false);
         Line("开发映像来自 GitHub 社区项目 DeveloperDiskImage。\n根证书来自 Apple。首次下载约 17.21 MiB。",143,53,10,TextColor,false);
         Line("仅在有权使用时下载。此步骤不连接手机，不安装系统证书。",204,40,9,Muted,false);
         status=Line(ready ? "本机文件已通过校验，无需下载。" : "将自动下载并校验缺失或损坏的文件。",245,50,9,Muted,false);
@@ -81,7 +81,7 @@ internal sealed class Assistant : Form
         Controls.Add(help);
         help.LinkClicked+=delegate {
             MessageBox.Show(this,
-                "仅在你确认后下载。5 项 27B52 Cryptex 映像文件取自 GitHub 社区项目 doronz88/DeveloperDiskImage。"+
+                "如需自动匹配 iOS，请关闭此窗口并直接运行 NekoClip.exe。仅在你确认后下载。5 项 27B52 Cryptex 映像文件取自 GitHub 社区项目 doronz88/DeveloperDiskImage。"+
                 "证书取自 apple-oss-distributions/security_certificates 或 www.apple.com。\n\n"+
                 "程序使用固定版本和内置文件摘要校验。下载站点会看到 IP 地址及所请求的公开文件，不会收到配对信息或剪贴板正文。"+
                 "请确认你有权使用这些资源。\n\n"+

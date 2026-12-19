@@ -530,18 +530,18 @@ internal static class Entry
             }
             bool guide=args.Length==1 && args[0]=="--guide";
             LocalFiles.Require(guide || args.Length==0, "未知参数。");
-            bool ready=LocalAssets.Ready();
-            if(guide || !ready)
+            // 未连接前无法确定所需映像。默认入口直接交给共享核心，只有显式离线向导处理旧版 Cryptex 目录。
+            if(guide)
             {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                using(var form=new Assistant(ready))
+                using(var form=new Assistant(LocalAssets.Ready()))
                 {
                     form.ShowDialog();
                     if(!form.Launch) return 0;
                 }
             }
-            if (guide || !ready) LocalAssets.Verify(LocalAssets.Location);
+            if (guide) LocalAssets.Verify(LocalAssets.Location);
             string path=Path.Combine(LocalFiles.Home,LocalFiles.Main);
             using(Process p=Process.Start(new ProcessStartInfo(path) {
                 WorkingDirectory=Path.GetDirectoryName(path),UseShellExecute=false

@@ -28,11 +28,29 @@ pub struct Direct {
     network_due: Instant,
 }
 impl Direct {
-    async fn new(mut s: Connected, limit: usize) -> Result<Self> {
-        if s.state().await.map_err(|_| Fault::ImageFailed)? != State::TrialVersion
-            || !s.mounted().await.map_err(|_| Fault::ImageFailed)?
-        {
-            return Err(Fault::ClipboardMissing);
+    async fn new(
+        mut s: Connected,
+        limit: usize,
+        owner: Option<crate::receipt::Receipt>,
+    ) -> Result<Self> {
+        if let Some(record) = owner {
+            record.validate()?;
+            let installed = s
+                .owned_image(record.personal)
+                .await
+                .map_err(|_| Fault::Disconnected)?;
+            if installed == State::OtherVersion {
+                return Err(Fault::ExistingImage);
+            }
+            let mounted = s.mounted().await.map_err(|_| Fault::Disconnected)?;
+            if installed == State::Absent && !mounted && !s.board_visible() {
+                return Err(Fault::SessionSpent);
+            }
+            if installed != State::TrialVersion || !mounted {
+                return Err(Fault::ClipboardMissing);
+            }
+        } else {
+            crate::receipt::Receipt::vacant()?;
         }
         let capability = s
             .rsd
@@ -296,9 +314,16 @@ pub(crate) async fn fetch_image<T: idevice::ReadWrite>(
         .map_err(|_| Fault::Disconnected)?;
     Ok(media::image_from(s, offer))
 }
-pub async fn run(s: Connected, config: Config, host: Host, state: &Signals) -> Result<()> {
-    let mut phone = tokio::time::timeout(Duration::from_secs(18), Direct::new(s, config.limit))
-        .await
-        .map_err(|_| Fault::Expired)??;
+pub async fn run(
+    s: Connected,
+    config: Config,
+    host: Host,
+    state: &Signals,
+    owner: Option<crate::receipt::Receipt>,
+) -> Result<()> {
+    let mut phone =
+        tokio::time::timeout(Duration::from_secs(18), Direct::new(s, config.limit, owner))
+            .await
+            .map_err(|_| Fault::Expired)??;
     session::run(&mut phone, state, config, host).await
 }

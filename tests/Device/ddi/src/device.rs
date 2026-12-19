@@ -19,6 +19,9 @@ use std::{path::Path, time::Duration};
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
+#[path = "personalized.rs"]
+pub(crate) mod personalized;
+
 type Image = CryptexdClient<IdeviceSocket>;
 type Board = PasteboardServiceClient<IdeviceSocket>;
 pub type Phone = [u8; 32];
@@ -85,29 +88,27 @@ pub(crate) async fn unlocked(lock: &mut LockdownClient) -> Check<()> {
 
 pub(crate) async fn verify(lock: &mut LockdownClient) -> Check<()> {
     unlocked(lock).await?;
-    if lock
-        .get_value(Some("ProductVersion"), None)
-        .await
-        .ok()
-        .as_ref()
-        .and_then(Value::as_string)
-        != Some("27.2.1")
-    {
-        return Err("本轮只验证 iOS 27.2.1");
-    }
-    if lock
-        .get_value(
-            Some("DeveloperModeStatus"),
-            Some("com.apple.security.mac.amfi"),
-        )
-        .await
-        .ok()
-        .and_then(|v| v.as_boolean())
-        != Some(true)
-    {
+    if !developer_enabled(lock).await? {
         return Err("手机开发者模式未确认开启");
     }
     Ok(())
+}
+
+// 不用系统版本号推断服务能力。未拿到有效应答和明确关闭分开处理。
+pub(crate) async fn developer_enabled(lock: &mut LockdownClient) -> Check<bool> {
+    lock.get_value(
+        Some("DeveloperModeStatus"),
+        Some("com.apple.security.mac.amfi"),
+    )
+    .await
+    .map_err(|_| "无法核对开发者模式")?
+    .as_boolean()
+    .ok_or("开发者模式响应无效")
+}
+
+pub(crate) const OCCUPIED: &str = "已有开发者映像或剪贴板服务，保持原状";
+fn can_install(install: bool, identifiers: bool) -> bool {
+    install && identifiers
 }
 
 impl<N: RsdProvider> Session<N> {
@@ -218,15 +219,18 @@ impl<N: RsdProvider> Session<N> {
         println!("剪贴板服务返回连接设置及确认帧。已立即断开，未请求元数据或正文");
         Ok(true)
     }
+    pub(crate) fn install_supported(&self) -> bool {
+        can_install(
+            self.advertised(FEATURE_CRYPTEX_INSTALL),
+            self.advertised(FEATURE_READ_IDENTIFIERS),
+        )
+    }
     pub async fn preconditions(&mut self) -> Check<()> {
         unlocked(&mut self.lock).await?;
-        if self.board_visible() {
-            return Err("已有剪贴板服务，无需加载映像");
+        if self.board_visible() || self.state().await? != State::Absent || self.mounted().await? {
+            return Err(OCCUPIED);
         }
-        if self.state().await? != State::Absent || self.mounted().await? {
-            return Err("已有开发者映像，保持原状");
-        }
-        if !self.advertised(FEATURE_CRYPTEX_INSTALL) || !self.advertised(FEATURE_READ_IDENTIFIERS) {
+        if !self.install_supported() {
             return Err("设备未明确声明此开发映像所需的功能，未请求签名");
         }
         Ok(())

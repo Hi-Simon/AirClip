@@ -240,10 +240,6 @@ pub async fn guard(lan: Lan) -> Check<()> {
     if id.as_string().and_then(|v| fingerprint(v).ok()) != Some(record.phone) {
         return Err("设备状态通道无法核对本人手机");
     }
-    let release = client
-        .get_value(Some("ProductVersion"), None)
-        .await
-        .map_err(|_| "无法核实设备版本")?;
     let mode = client
         .get_value(
             Some("DeveloperModeStatus"),
@@ -253,12 +249,11 @@ pub async fn guard(lan: Lan) -> Check<()> {
         .ok()
         .and_then(|v| v.as_boolean());
     println!(
-        "受信任设备状态通道身份匹配，系统为目标版本 {}，开发者模式开启 {}",
-        yes(release.as_string() == Some("27.2.1")),
+        "受信任设备状态通道身份匹配，开发者模式开启 {}",
         yes(mode == Some(true))
     );
-    if release.as_string() != Some("27.2.1") || mode != Some(true) {
-        return Err("系统版本或开发者状态与本次测试要求不符");
+    if mode != Some(true) {
+        return Err("未确认开发者模式，无法建立会话");
     }
     lan.still_valid()?;
     drop(link.control);

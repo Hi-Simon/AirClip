@@ -14,7 +14,7 @@ use std::{
 use zeroize::Zeroizing;
 /// 仅可信的桌面入口在 gate 初始化之前设置一次。默认只承认 NPP 的读写许可。
 pub(crate) struct LocalHost {
-    pub status: fn(&'static str, &'static str, &'static str),
+    pub status: fn(&str, &'static str, &'static str),
     pub permitted: fn() -> bool,
     pub start_files: fn() -> bool,
     pub stop_files: fn(),
@@ -31,7 +31,8 @@ pub(crate) fn authorized() -> bool {
 }
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static CALL: Mutex<Option<(u64, SyncSender<Response>)>> = Mutex::new(None);
-static LAST: Mutex<Option<(&'static str, &'static str, &'static str)>> = Mutex::new(None);
+type Bar = (String, &'static str, &'static str);
+static LAST: Mutex<Option<Bar>> = Mutex::new(None);
 const MAX_LINE: u64 = 410_000;
 enum Response {
     Text(Zeroizing<String>),
@@ -69,7 +70,7 @@ pub fn explain_skip(s: &crate::rich::Skipped) {
         "text":format!("NekoClip · {}",s.reason),"tone":"neutral",
         "actions":[{"id":"pause","label":"暂停"},{"id":"note_format","label":"查看格式"}]});
     if emit(msg) {
-        *last = Some((s.reason, "neutral", "note_format"));
+        *last = Some((s.reason.to_owned(), "neutral", "note_format"));
         *DETAIL.lock().unwrap() = Some((Instant::now(), name.clone()));
     }
 }
@@ -77,7 +78,12 @@ pub fn explain_skip(s: &crate::rich::Skipped) {
 pub(crate) fn test_note_status(desktop: bool) -> bool {
     let last = LAST.lock().unwrap();
     let action = if desktop { "pause" } else { "note_format" };
-    *last == Some(("备忘录附有未支持的格式 · 未读取文字", "neutral", action))
+    *last
+        == Some((
+            "备忘录附有未支持的格式 · 未读取文字".to_owned(),
+            "neutral",
+            action,
+        ))
         && DETAIL.lock().unwrap().is_none() == desktop
 }
 fn show_format() {
@@ -101,16 +107,19 @@ fn show_format() {
     *last = None;
     emit(msg);
 }
-pub fn status(text: &'static str, tone: &'static str, action: &'static str) {
+pub fn status(text: &str, tone: &'static str, action: &'static str) {
     if gate::plan().exit {
         return;
     }
-    let new = (text, tone, action);
     let mut last = LAST.lock().unwrap();
     *DETAIL.lock().unwrap() = None;
-    if *last == Some(new) {
+    if last
+        .as_ref()
+        .is_some_and(|(old, t, a)| old == text && *t == tone && *a == action)
+    {
         return;
     }
+    let new = (text.to_owned(), tone, action);
     if let Some(host) = local() {
         *last = Some(new);
         drop(last);
@@ -134,6 +143,19 @@ pub fn status(text: &'static str, tone: &'static str, action: &'static str) {
     }
     if emit(v) {
         *last = Some(new)
+    }
+}
+// 只保留从本人已授权连接中读出的数字版本，供两个入口显示。设备标识和签名不进入状态栏。
+static RELEASE: Mutex<Option<String>> = Mutex::new(None);
+pub(crate) fn identified(version: String) {
+    *RELEASE.lock().unwrap() = Some(version);
+}
+pub(crate) fn connected() {
+    let version = RELEASE.lock().unwrap().clone();
+    if let Some(version) = version {
+        status(&format!("已连接 iOS {version} · 双向同步中"), "ok", "pause")
+    } else {
+        status("已连接 iPhone · 双向同步中", "ok", "pause")
     }
 }
 pub fn pair_waiting() {

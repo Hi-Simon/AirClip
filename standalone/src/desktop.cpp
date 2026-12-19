@@ -155,7 +155,9 @@ struct App {
         case toggle:
             if(state.has(enabled))sync(Disable);
             else if(confirm(L"只在本人可信的局域网启用。当前网络为\n"+state.network+
-                L"\n\n首次配对需要 iPhone 开发者模式。开发配对的访问范围大于剪贴板。程序按需向 Apple 提交设备签名信息，临时加载开发者映像。"
+                L"\n\n首次配对需要 iPhone 开发者模式。开发配对的访问范围大于剪贴板。"
+                L"系统会识别已配对手机，缺少资源时从 GitHub 社区仓库 DeveloperDiskImage 及 Apple 证书仓库下载约 17 MiB。"
+                L"仅在有权使用时开启。设备个性化签名按需提交至 Apple，开发者映像临时加载。"
                 L"\n\n两端解锁时自动双向替换新复制的纯文本、富文本和图片。未标记的密码、验证码和截图也可能同步。"
                 L"以后打开本程序会在此网络自动重连。关闭同步保留配对。\n\n确认开启吗？"))sync(Enable);
             break;

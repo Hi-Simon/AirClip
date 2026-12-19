@@ -6,6 +6,8 @@ static DATA: OnceLock<PathBuf> = OnceLock::new();
 const PAIR_STORE: (&[u8], &str) = (b"NekoClip/Standalone/1", "wireless-pair.v1");
 const ID: &str = "local.simon.nekoclip";
 mod body;
+mod compat;
+mod images;
 mod markup;
 mod outgoing;
 mod resource;

@@ -129,7 +129,7 @@ impl Bridge {
             READY => {
                 crate::demand::cancel(self.handle);
                 self.versions.reset(win::version());
-                ipc::status("已连接 iPhone · 双向同步中", "ok", "pause");
+                ipc::connected();
                 1
             }
             LOCK => {

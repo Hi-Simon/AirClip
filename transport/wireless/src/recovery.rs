@@ -31,7 +31,11 @@ async fn verified_release(
         }
     };
     record.validate()?;
-    match phone.state().await.map_err(|_| PENDING)? {
+    match phone
+        .owned_image(record.personal)
+        .await
+        .map_err(|_| PENDING)?
+    {
         State::TrialVersion => {
             scope.current()?;
             record.validate()?;
@@ -40,7 +44,15 @@ async fn verified_release(
             }
             check()?;
             scope.record()?;
-            phone.remove().await.map_err(|_| PENDING)?;
+            phone
+                .remove_owned(record.personal, || {
+                    if !allowed() || record.validate().is_err() || scope.record().is_err() {
+                        return Err("已撤销映像清理许可");
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|_| PENDING)?;
         }
         State::OtherVersion => return Err(PENDING),
         State::Absent => (),
@@ -51,7 +63,10 @@ async fn verified_release(
         check()?;
         let mut check = endpoint::open(scope).await?;
         let done = clean(
-            check.state().await.map_err(|_| PENDING)?,
+            check
+                .owned_image(record.personal)
+                .await
+                .map_err(|_| PENDING)?,
             check.mounted().await.map_err(|_| PENDING)?,
             check.board_visible(),
         );

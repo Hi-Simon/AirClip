@@ -37,17 +37,22 @@ pub async fn open(scope: Scope) -> Result<Connected> {
         .await
         .map_err(|_| Fault::Offline)?;
     timeout(Duration::from_secs(10), async {
-        let mut lock = link::lock(&mut link).await.map_err(|_| Fault::Trust)?;
+        let mut lock = link::lock(&mut link)
+            .await
+            .map_err(|_| Fault::Disconnected)?;
         if !unlocked(&mut lock).await? {
             return Err(Fault::Locked);
         }
-        device::verify(&mut lock)
+        if !device::developer_enabled(&mut lock)
             .await
-            .map_err(|_| Fault::Incompatible)?;
+            .map_err(|_| Fault::Disconnected)?
+        {
+            return Err(Fault::Incompatible);
+        }
         let id = lock
             .get_value(Some("UniqueDeviceID"), None)
             .await
-            .map_err(|_| Fault::Trust)?;
+            .map_err(|_| Fault::Disconnected)?;
         if id.as_string().and_then(|id| fingerprint(id).ok()) != Some(record.phone) {
             return Err(Fault::WrongPhone);
         }

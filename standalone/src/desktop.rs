@@ -55,7 +55,7 @@ fn fail(s: &str) {
         )
     };
 }
-fn status(text: &'static str, tone: &'static str, _action: &'static str) {
+fn status(text: &str, tone: &'static str, _action: &'static str) {
     let severity = match tone {
         "ok" => 1,
         "warn" => 2,

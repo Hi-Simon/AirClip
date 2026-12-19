@@ -1,21 +1,19 @@
-NekoClip 0.9.4　Windows x64 独立版　安装器修订 2
+NekoClip 0.9.4　Windows x64 独立版　修订 3
 
 首次使用
-1. 请用普通用户运行 NekoClip.exe。已验证的资源会自动复用。
-2. 如需补齐开发资源，确认自己有权使用后点击「同意下载并自动配置」。程序将通过 HTTPS 获取约 17.21 MiB，逐个核对长度和摘要，完成后自动打开主界面。下载可取消或重试。本步骤不连接手机，不安装系统证书。
-3. 本版要求 iOS 27.2.1 和开发者模式。请在 iPhone 上自行了解并确认开发者模式的安全提示。两端解锁并连接同一可信 Wi-Fi。
-4. 在主界面确认网络，打开「配对并同步」。在 iPhone「设置 → 开发者 → 配对的电脑」选择 NekoClip Desktop (Windows)，只在手机上输入电脑显示的配对码。
-5. 等到已连接再复制测试文字。需要文件时另开「双向同步文件」。无线开发配对权限大于剪贴板权限，内容可能在粘贴前就传出。处理隐私内容前请暂停同步。
+1. 用普通用户运行 NekoClip.exe，直接进入配对面板。先确认 iPhone 已开启开发者模式，两端均解锁并连接同一可信 Wi-Fi。
+2. 请先了解开发配对的安全影响，确认有权使用开发资源，再打开「配对并同步」。在 iPhone「设置 → 开发者 → 配对的电脑」选择 NekoClip Desktop (Windows)。配对码只在手机上输入。已配对的设备可以重连。
+3. 程序读取已配对手机的 iOS 版本和机型，并核对开发服务。已有可用剪贴板服务时直接连接。否则，按需下载并校验约 17 MiB 的相应映像，向 Apple 申请设备签名并临时加载。请保持手机解锁。
+4. 看到「已连接」再复制普通文字。需要文件时另开「双向同步文件」。开发配对的权限大于剪贴板访问，未标记的隐私内容可能在粘贴前就传出。处理敏感信息前请暂停同步。
 
-来源和离线导入
-程序安装包不含 Apple 资源。开发映像的 5 个文件来自 GitHub 社区项目 doronz88/DeveloperDiskImage 的固定版本。根证书来自 GitHub 上的 apple-oss-distributions/security_certificates 或 Apple 官网。网络服务会看到请求和 IP 地址。下载不会上传配对信息或剪贴板内容。设备个性化签名在之后启用同步时按需向 Apple 申请，开发映像临时加载到手机。
-请遵守适用的 Apple 软件许可。项目许可不授予 Apple 资源使用权。不能确认权限时请勿下载。
-如已有合法可用的资源，可从本机导入完整的 0.9.4 独立包、插件包、总包或匹配的 27B52 Cryptex 目录。公开源码包不含这些资源。来源、摘要及本地目录布局详见
-https://github.com/Hi-Simon/NekoClip/blob/v0.9.4-desktop.2/docs/LOCAL-RESOURCES.md
+哪些手机可以尝试
+本版适配入口为 iOS 17 及以上。旧版曾在 iOS 27.2.1 上完成真机收发，其他版本和机型仍要实测。能读取系统版本不保证手机提供无线开发配对、适用映像或剪贴板服务。新系统可能需要更新客户端。
 
-修复和卸载
-卸载或修复前，请先关闭同步，待临时开发者映像卸载完成后从托盘退出。卸载请运行安装目录中的 Uninstall.exe。
-卸载会移除安装目录内的资源副本和未被修改的快捷方式。不会删除原始资源、已保存的个人设置或系统配对。如需撤销信任，请同时在 iPhone 的配对列表移除该条目。
+来源和缓存
+安装包不含 Apple 映像或证书。缺失的文件来自 GitHub 社区项目 doronz88/DeveloperDiskImage 的固定提交，根证书取自 apple-oss-distributions/security_certificates 或 Apple 官网。下载站点能看到请求和 IP 地址，不接收设备身份、配对信息和剪贴板正文。根证书仅作应用文件使用。Apple 设备签名请求会包含必要的设备资料。
+请遵守适用的 Apple 软件许可。项目许可不授予 Apple 资源使用权。不确定时请勿开启。
+缓存位于 %LOCALAPPDATA%\NekoClip\Desktop\v1\DeveloperImages。旧版已校验的 app\ddi 可以继续使用。可选命令 NekoClip.exe --guide 仅预先准备 Cryptex 资源，无需为自动选择映像运行此命令。
+https://github.com/Hi-Simon/NekoClip/blob/v0.9.4-desktop.3/docs/LOCAL-RESOURCES.md
 
-项目 https://github.com/Hi-Simon/NekoClip
-许可见 LICENSE、LINKING-EXCEPTION.txt 和 licenses 目录。
+升级和卸载
+请先关闭同步，保持两端解锁，待临时映像卸载复核完成后从托盘退出。运行安装目录中的 Uninstall.exe 卸载。它只移除安装目录内的受管文件和未改动的快捷方式，保留个人设置、配对与用户缓存。需要释放空间时，退出程序后仅移除上述 DeveloperImages 目录。永久撤销开发信任请在手机的配对列表移除对应电脑。

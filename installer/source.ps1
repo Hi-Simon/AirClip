@@ -42,7 +42,7 @@ foreach($entry in $metadata.packages|Sort-Object name,version){
     $bundles.Add($label,@($match.FullName,$expected))
 }
 if($bundles.Count -ne 149){throw '依赖树发生变化，先重新核对许可与对应源码范围'}
-$file=Join-Path $dist 'NekoClip-0.9.4-desktop.2-corresponding-source.zip'
+$file=Join-Path $dist 'NekoClip-0.9.4-desktop.3-corresponding-source.zip'
 $temp=Join-Path $dist ([Guid]::NewGuid().ToString('N')+'.tmp')
 try{
     git -C $root archive --format=zip '--prefix=NekoClip/' "--output=$temp" $commit

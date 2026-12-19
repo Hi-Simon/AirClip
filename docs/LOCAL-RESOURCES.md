@@ -1,37 +1,61 @@
-# 首次使用独立版
+# 先配对，再自动匹配开发映像
 
-**适用于 NekoClip 0.9.4 · Windows x64 安装器修订 2。** 新用户可以在首次打开时下载所需的开发资源。Windows 端无需预先安装 Xcode、搭建编译环境或准备旧版完整包。安装器内不包含 Apple 文件。使用旧版安装器时请先[更新到修订 2](https://github.com/Hi-Simon/NekoClip/releases/tag/v0.9.4-desktop.2)。
-
-<p align="center"><img src="resource-guide.png" width="530" alt="首次使用向导提供同意下载并自动配置、从本机目录导入和从完整包导入三个选项"></p>
+适用于 [NekoClip 0.9.4 独立版修订 3](https://github.com/Hi-Simon/NekoClip/releases/tag/v0.9.4-desktop.3) 和从同一份源码构建的插件。Windows 端无需预装 Xcode、开发者映像或旧版完整包。**修订 1、2 里的主程序仍有 iOS 27.2.1 的版本限制，请更新。**
 
 ## 第一次配对
 
-1. 确认手机运行 **iOS 27.2.1**。本次只更新了 Windows 资源向导，其他系统版本仍会被 0.9.4 客户端拒绝。请先了解[开发者模式的作用和安全影响](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)。若没有开发者模式入口，先解决手机端准备问题，Windows 下载映像不会让手机自动获得该权限。
-2. 安装后启动 `NekoClip.exe`。查看「来源与使用说明」，仅在确认有权使用这些资源时点击「同意下载并自动配置」。程序会自动核对约 17.21 MiB 的六项资源，完成后进入主界面。若已准备好完整资源，下次启动会直接打开主界面。
-3. 两端保持解锁，连接同一可信 Wi-Fi。确认当前网络可信后打开「配对并同步」。在 iPhone 的「设置 → 开发者 → 配对的电脑」中选择 **NekoClip Desktop (Windows)**，在手机上输入电脑显示的配对码。请勿向他人提供这个号码。
-4. 看到已连接后再复制一行普通文字进行首次测试。文件同步可单独启用。手机可能在粘贴之前就请求内容。处理密码、验证码、私人图片或附件前请暂停同步。
+1. 在本人 iPhone 上确认可以使用[开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)与无线开发配对。开启开发者模式涉及安全确认和重启。若手机没有相应选项，仅在电脑下载映像无法开启这些权限。
+2. 安装后用普通 Windows 用户运行 `NekoClip.exe`。直接进入主界面，**此时不下载资源**。两端都解锁并连接同一可信 Wi-Fi。
+3. 确认网络可信且有权使用开发资源后，打开「配对并同步」。在 iPhone「设置 → 开发者 → 配对的电脑」选择 **NekoClip Desktop (Windows)**。插件用户选择 **NekoClip (Windows)**。只在手机上输入电脑显示的配对码。开发配对的权限超出剪贴板访问范围。
+4. 保持手机解锁，等待版本识别、资源校验及设备端授权。首次可能需要下载约 17 MiB。看到「已连接 iOS …」后，复制一行普通文字验证两个方向。文件同步另行启用。手机可能在粘贴前请求内容，处理敏感信息前请暂停。
 
-**本机准备和设备授权分开进行。** 首次下载会把通用文件保存到安装目录的 `app\ddi`。开启同步后，程序还会按需向 Apple 申请设备个性化签名，并将开发映像临时加载到手机。退出同步时卸载手机上的临时映像不会删除电脑上的通用文件。配对权限超出剪贴板范围，永久撤销时请在手机上移除对应电脑。
+## 系统和机型怎样决定映像
+
+NekoClip 先验证原配对、设备身份、解锁和开发者模式，随后向手机查询系统版本、机型和实际公布的服务。已经公布剪贴板服务时，程序先核实服务能力，符合要求就直接使用。该路径不下载、加载或卸载映像。
+
+| 手机或服务状态 | 选择逻辑 | 边界 |
+| --- | --- | --- |
+| iOS 16 及更早 | 停止 | 当前无线开发方案从 iOS 17 起尝试 |
+| iOS 17 至 26.3.x | Personalized | 先只取清单，按机型、主板和芯片匹配，再取其余文件 |
+| iOS 26.4 至 26.x | 优先 Personalized | 仅在清单无对应硬件且设备明确支持时，可转用 Cryptex |
+| iOS 27 及更新版本 | 具备所需功能时优先 Cryptex | 缺少这组功能时尝试匹配 Personalized。没有按小版本或机型写死上限 |
+| 缺少必要服务、签名未获批准或硬件无匹配 | 显示原因，停止当前准备 | 不猜测下载地址，不跳过完整性、设备签名和信任检查 |
+
+**能选出候选映像，不等于真机同步已验证。** 目前的双向真机记录来自早期插件和 iOS 27.2.1。修订 3 在 Windows 完成了系统版本矩阵、真实资源下载、完整性校验、损坏修复和缓存复用测试。当前 Personalized 清单有 51 条 iPhone 硬件记录，45 条通过组件校验和离线请求构造，另 6 条使用早期摘要格式，程序拒绝使用。记录数不代表实测机型数，也不能替代 Apple 签名或设备服务验证。
+
+`27B52` 是开发工具提供的**资源构建号**，手机系统版本由设备另行报告。两套不同的映像均来自这个构建。程序自动选取经过审核的变体，同一变体可以服务多个系统版本。新硬件、协议或签名服务变化仍可能需要新清单或新版本。选择依据可查阅 [pymobiledevice3 挂载说明](https://github.com/doronz88/pymobiledevice3/blob/master/docs/guides/cli-recipes.md)、[Cryptex 兼容性修订](https://github.com/doronz88/pymobiledevice3/pull/1993)、[两种映像的区别](https://github.com/doronz88/DeveloperDiskImage)和[本项目选择代码](../standalone/src/compat.rs)。
+
+## 缓存、签名和卸载
+
+- **通用资源**按当前用户、映像种类及构建号保存。独立版缓存根目录为 `%LOCALAPPDATA%\NekoClip\Desktop\v1\DeveloperImages`。插件使用宿主提供的数据目录，缓存和配对与独立版分开。旧版合法导入的 `app\ddi` 仍可复用。
+- **设备签名**由手机及 Apple 决定。应用按需向 Apple 发送签名所需的设备标识和一次性参数。下载站点不接收这些数据。重启手机或系统升级后可能要再次申请签名，缓存有效时无需重新下载映像。
+- **停止同步**后保持两端解锁并连接原网络，等本次临时映像卸载复核完毕。遇到待复核提示时保留配对和回执，使用原入口恢复连接。已有的外部映像没有本次加载回执，程序不会接管它。
+- **释放空间**时关闭同步并退出软件，仅移除上面提到的 `DeveloperImages` 文件夹即可。下次需要时会重新下载。卸载独立版默认保留用户缓存、设置和配对。永久撤销信任请在 iPhone 的配对列表移除对应电脑。
 
 ## 下载来自哪里
 
 | 文件 | 主来源 | 备用来源 |
 | --- | --- | --- |
 | 27B52 Cryptex 的清单与四项映像文件 | GitHub 社区项目 [doronz88/DeveloperDiskImage 的固定提交](https://github.com/doronz88/DeveloperDiskImage/tree/a9ae4c1c47105d195d860badf04c0e2a835b99d8/PersonalizedImages/Xcode_iOS_DDI_Cryptex) | [GitHub API](https://docs.github.com/en/rest/git/blobs?apiVersion=2022-11-28) 中相同的五个文件对象 |
+| 27B52 Personalized 的清单及两项组件 | GitHub 社区项目 [doronz88/DeveloperDiskImage 的固定提交](https://github.com/doronz88/DeveloperDiskImage/tree/a9ae4c1c47105d195d860badf04c0e2a835b99d8/PersonalizedImages/Xcode_iOS_DDI_Personalized) | GitHub API 中相同的三个文件对象 |
 | Apple Inc. Root 根证书 | [Apple 开源证书仓库中的固定文件](https://github.com/apple-oss-distributions/security_certificates/blob/686038f6795fcc88f51b86f98f8286dadf678fc1/certificates/roots/B0B1730ECBC7FF4505142C49F1295E6EDA6BCAED7E2C68C5BE91B5A11001F024.cer) | [Apple PKI](https://www.apple.com/certificateauthority/) 的 Apple Inc. Root |
 
 > [!IMPORTANT]
 > 映像由社区仓库托管。项目没有获得向用户授予 Apple 软件使用权的授权。公开下载、文件摘要匹配和设备验证通过均不能证明有使用权。请先核对[适用的 Apple 软件许可](https://www.apple.com/legal/sla/docs/xcode.pdf)及自身授权范围。无法确认时请勿下载或使用。
 
-- [下载程序](../installer/Download.cs)只访问固定 HTTPS 地址，使用 Windows 的 TLS 验证，拒绝重定向。站点会看到 IP 地址及请求的文件。此阶段无需登录 Apple 或 GitHub，不连接手机，不传输设备身份、配对信息或剪贴板内容，根证书仅保存为应用文件。
-- 下载遇到连接中断、限流等情况时，每个文件最多尝试一次备用来源。长度或摘要与内置清单不符时不会启用这些内容。完整性检查独立于下载站点。未设置常驻下载服务、定时检查或后台更新。
-- 已有资源通过校验时不发起下载。缺失或损坏时只请求需要补齐的文件。新文件放在独立临时目录，全部通过检查后才切换到正式目录。取消或失败时保留原目录。中途异常退出后，再次启动可核对上次操作。
-- **网络不可用**　可在网络恢复后点「重试自动配置」，或从本机导入。重试不保证从上次中断的字节继续。遇到 HTTPS 校验提示时请检查系统时间和网络，不要关闭证书验证。
-- **有陌生文件或目录**　向导会停止操作。先退出程序，核对目录里的额外文件并自行留存。请勿将个人文件、开发配对记录或私钥放在安装目录中。
+- [共享资源下载器](../standalone/src/images/https.rs)只访问内置的 HTTPS 来源，使用 Windows 的 TLS 校验并拒绝重定向。站点会看到 IP 地址及所请求的文件。下载不需要 Apple ID 或 GitHub 账户，不传输设备身份、配对记录、票据或剪贴板。根证书只在应用中读取，不导入 Windows 证书库。
+- [缓存处理](../standalone/src/images.rs)逐项复核长度和摘要。已有文件有效时不重新下载。遇到超时、连接中断或限流时才尝试一次备用源。新文件在同目录临时写入，核验成功后原子替换。下载中断会保留原文件，重试只补缺失或损坏的项目。没有定时检查和常驻下载进程。
+- 若提示无法下载，确认 Windows 能访问 GitHub 资源及 Apple 服务，检查系统时间后重试。不需要关闭 TLS 校验。若提示机型或服务不兼容，重新下载同一份材料通常无效。签名失败时检查设备授权和网络，程序不会将签名失败当作选择另一份映像的依据。
 
-## 离线导入
+## 可选的离线准备
 
-在安装目录打开 `NekoClip.exe`，选择「从完整包导入」。下列完整包仅在原来就含有 `ddi` 资源的情况下可用，GitHub 的 Source code 及对应源码归档不含这些文件。
+通常不需要手动准备。两类资源可以按下方摘要离线整理好，分别放在上述用户缓存下的 `Cryptex-27B52` 和 `Personalized-27B52` 子目录。各自包含下方列出的文件及根证书。请勿复制其他电脑或手机的配对文件、个人票据或密钥。
+
+旧版资源向导仅用于预先下载或导入 **Cryptex**。在安装目录运行 `.\NekoClip.exe --guide` 打开。该向导和 `--verify`、`--prepare-resources` 只处理安装目录中的 `app\ddi`，不检查自动选择的用户缓存。仅离线备好映像仍可能需要联网向 Apple 申请设备签名。
+
+<p align="center"><img src="resource-guide.png" width="500" alt="可选的 Cryptex 预下载和导入工具"></p>
+
+选择「从完整包导入」时，下列旧包必须原来就含有 `ddi` 资源。新的安装包、插件和源码归档均不含这些文件。
 
 | 本机已有的文件 | 向导读取范围 |
 | --- | --- |
@@ -68,6 +92,19 @@ Apple 的开发工具入口不保证历史构建可供下载。目录模式只�
 
 ## 固定文件摘要
 
+### Personalized 变体
+
+清单和两个组件按 SHA-384 核验，根证书与 Cryptex 表相同。共 17,888,138 字节，约 17.06 MiB。
+
+| 文件 | 字节数 | 摘要 |
+| --- | ---: | --- |
+| `BuildManifest.plist` | 800656 | `0278FC62BBD688C04E5D2ECE82B358592369461B50FF6E7A1C8BF5699A0A741F0E6F0AA3194AE7BED41F91D8F2ACC5B6` |
+| `Image.dmg` | 17084416 | `070DE37B20D5EFED636B4E98CD15C511A5E1A3B2B22408D649F7EBBB62E09964E357DED59B0E3BF2B04599E9A38DF092` |
+| `Image.dmg.trustcache` | 1851 | `72C209155ACB3C693F070441B49389A5AF073FF4E4877B6550517BC672306BE5701CDF4659D45DF20F8D948C06B90322` |
+
+### Cryptex 变体
+
+
 清单与四个开发资源文件采用 SHA-384，根证书采用 SHA-256。下表为整理到 `app\ddi` 后的目标文件。清单中 `Info.Path` 的原始名字、XML 空白和字段顺序不同，原始文件摘要也可能不同。
 
 | 文件 | 字节数 | 摘要 |
@@ -79,7 +116,7 @@ Apple 的开发工具入口不保证历史构建可供下载。目录模式只�
 | `Image.dmg.trustcache` | 1851 | `B6A8BBADBD2F90A09215FE6CE61E7AE37EAA4C1914098120AE714BFF4095E4A9837C768C925959FBFDB82ADC81C000D1` |
 | `AppleIncRootCertificate.cer` | 1215 | `B0B1730ECBC7FF4505142C49F1295E6EDA6BCAED7E2C68C5BE91B5A11001F024` |
 
-可在安装目录用 PowerShell 核对。运行该命令不会触发配对。
+以下示例核对旧版手动导入的 Cryptex 文件。核对自动下载的内容时，请换成相应的用户缓存目录。运行该命令不会触发配对。
 
 ```powershell
 Get-ChildItem -File -LiteralPath .\app\ddi | ForEach-Object {

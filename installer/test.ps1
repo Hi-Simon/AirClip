@@ -5,7 +5,7 @@
 param([string]$ResourceSource,[string]$PreviousInstaller,[switch]$Online)
 if ($Online -and ($ResourceSource -or $PreviousInstaller)){throw '空白联网测试请单独运行'}
 . "$PSScriptRoot/../scripts/env.ps1"
-$setup=Join-Path $root 'dist/NekoClip-0.9.4-desktop.2-Setup-x64.exe'
+$setup=Join-Path $root 'dist/NekoClip-0.9.4-desktop.3-Setup-x64.exe'
 $build=Join-Path $root 'target/setup-tests'
 $lab=Join-Path $build ([Guid]::NewGuid().ToString('N'))
 $install=Join-Path $lab 'NekoClip 隔离安装'

@@ -11,8 +11,6 @@ $mf=Join-Path $PSScriptRoot 'Cargo.toml'
 $plugin=Get-Content -LiteralPath "$PSScriptRoot/plugin.json" -Raw|ConvertFrom-Json
 if($plugin.id -cne 'local.simon.nekoclip' -or $plugin.api -ne 3 -or $plugin.version -cne '0.9.4' -or $plugin.entry.program -cne 'nekoclip.exe' -or $plugin.settings.Count -ne 2 -or $plugin.settings[1].key -cne 'sync_files' -or $plugin.settings[1].default -ne $false -or $plugin.settings[0].key -cne 'paired_content' -or $plugin.settings[0].default -ne $false -or ($plugin.firewall -join ',') -cne 'tcp:51746,udp:5353' -or ($plugin.permissions -join ',') -cne 'lan,internet,network-events,clipboard-read,clipboard,ui-bar'){throw '清单边界发生变化'}
 & "$root/scripts/wifi-dependency.ps1"
-& "$root/scripts/ddi-assets.ps1"
-$assets=Join-Path $workspace '.private/ddi'
 $dist=Join-Path $root 'dist'
 $out=Join-Path $dist 'NekoClip-0.9.4.nekoplugin'
 $helperOut=Join-Path $dist 'NekoClipFiles-0.9.4.exe'
@@ -43,9 +41,6 @@ $include=[ordered]@{
     'LINKING-EXCEPTION.txt'="$root/LINKING-EXCEPTION.txt"
     'licenses/idevice.txt'="$root/licenses/device/idevice.txt"
     'licenses/dependencies.txt'="$root/licenses/DEVICE_DEPENDENCIES.txt"
-}
-foreach($name in @('BuildManifest.plist','Image.dmg.cryptex_info','Image.dmg.root_hash','Image.dmg.trustcache','Image.dmg','AppleIncRootCertificate.cer')){
-    $include["ddi/$name"]=Join-Path $assets $name
 }
 function Test-NekoClipPackage([string]$Archive) {
     $zip=[IO.Compression.ZipFile]::OpenRead($Archive)

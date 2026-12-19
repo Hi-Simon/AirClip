@@ -128,7 +128,7 @@ pub fn check_fields(assets: &Cryptex1Assets) -> Check<()> {
     Ok(())
 }
 
-fn ticket(body: &[u8]) -> Check<Vec<u8>> {
+fn ticket_for(body: &[u8], personalized: bool) -> Check<Vec<u8>> {
     let Some(plist) = body.strip_prefix(b"STATUS=0&MESSAGE=SUCCESS&REQUEST_STRING=") else {
         if let Some(code) = body
             .strip_prefix(b"STATUS=")
@@ -140,10 +140,13 @@ fn ticket(body: &[u8]) -> Check<Vec<u8>> {
         return Err("Apple 未返回成功的个性化签名");
     };
     let mut res: Dictionary = plist::from_bytes(plist).map_err(|_| "无法解析 Apple 签名响应")?;
-    match res
-        .remove("Cryptex1,Ticket")
-        .or_else(|| res.remove("ApImg4Ticket"))
-    {
+    let selected = if personalized {
+        res.remove("ApImg4Ticket")
+    } else {
+        res.remove("Cryptex1,Ticket")
+            .or_else(|| res.remove("ApImg4Ticket"))
+    };
+    match selected {
         Some(Value::Data(data))
             if (128..=131072).contains(&data.len())
                 && data.first() == Some(&0x30)
@@ -260,7 +263,15 @@ pub async fn sign(
     nonce: &[u8],
     still_allowed: impl Fn() -> Check<()>,
 ) -> Check<Vec<u8>> {
-    let request = envelope(assets, ids, nonce)?;
+    exchange(dir, envelope(assets, ids, nonce)?, false, still_allowed).await
+}
+pub(crate) async fn exchange(
+    dir: &Path,
+    request: Zeroizing<Vec<u8>>,
+    personalized: bool,
+    still_allowed: impl Fn() -> Check<()>,
+) -> Check<Vec<u8>> {
+    still_allowed()?;
     let mut stream = connect(dir).await?;
     // TLS 建立期间可能发生切网、锁屏或撤销。请求头与个性化材料分开确认。
     still_allowed()?;
@@ -289,7 +300,7 @@ pub async fn sign(
             .map_err(|_| "Apple 签名服务连接中断")?;
         reply.extend_from_slice(&buf[..size]);
         if let Some(body) = decode(&reply, size == 0)? {
-            return ticket(&body);
+            return ticket_for(&body, personalized);
         }
     }
 }
@@ -304,14 +315,20 @@ mod tests {
         let mut d = Dictionary::new();
         d.insert("Cryptex1,Ticket".into(), Value::Data(vec![0; 135]));
         plist::to_writer_xml(&mut body, &d).unwrap();
-        assert!(ticket(&body).is_err());
+        assert!(ticket_for(&body, false).is_err());
         body.truncate(prefix);
         let mut synthetic = vec![0; 135];
         synthetic[0] = 0x30;
         synthetic[8..12].copy_from_slice(b"IM4M");
         d.insert("Cryptex1,Ticket".into(), Value::Data(synthetic.clone()));
         plist::to_writer_xml(&mut body, &d).unwrap();
-        assert_eq!(ticket(&body).unwrap(), synthetic);
+        assert_eq!(ticket_for(&body, false).unwrap(), synthetic);
+        assert!(ticket_for(&body, true).is_err());
+        body.truncate(prefix);
+        d.clear();
+        d.insert("ApImg4Ticket".into(), Value::Data(synthetic.clone()));
+        plist::to_writer_xml(&mut body, &d).unwrap();
+        assert_eq!(ticket_for(&body, true).unwrap(), synthetic);
     }
     #[test]
     fn framing() {
@@ -334,7 +351,7 @@ mod tests {
         ] {
             assert!(decode(raw, true).is_err());
         }
-        assert!(ticket(b"STATUS=1&MESSAGE=REJECTED").is_err());
-        assert!(ticket(b"STATUS=0&MESSAGE=SUCCESS&REQUEST_STRING=bad").is_err());
+        assert!(ticket_for(b"STATUS=1&MESSAGE=REJECTED", false).is_err());
+        assert!(ticket_for(b"STATUS=0&MESSAGE=SUCCESS&REQUEST_STRING=bad", false).is_err());
     }
 }

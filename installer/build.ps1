@@ -46,7 +46,7 @@ $members=[ordered]@{
 $code=[Collections.Generic.List[string]]::new()
 $code.Add('using System.Collections.Generic;')
 $code.Add('[assembly:System.Reflection.AssemblyTitle("NekoClip 独立版")]')
-$code.Add('[assembly:System.Reflection.AssemblyVersion("'+$version+'.2")]')
+$code.Add('[assembly:System.Reflection.AssemblyVersion("'+$version+'.3")]')
 $code.Add('static class Product { internal const string Version="'+$version+'";')
 $code.Add('internal static readonly Dictionary<string,string> Files=new Dictionary<string,string> {')
 foreach($item in $members.GetEnumerator()){
@@ -73,7 +73,7 @@ $code.Add('new ResourceFile("AppleIncRootCertificate.cer",1215,"'+$cert.Groups[1
 $csc="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & $csc /nologo /target:winexe /platform:x64 /warnaserror+ /optimize+ /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.Drawing.dll /reference:Microsoft.CSharp.dll "/win32icon:$work\NekoClip.ico" "/win32manifest:$PSScriptRoot\app.manifest" "/out:$payload\NekoClip.exe" "$PSScriptRoot\Launcher.cs" "$PSScriptRoot\Restore.cs" "$PSScriptRoot\Download.cs" "$PSScriptRoot\Assistant.cs" "$work\Product.cs"
 Assert-NekoExit
-$file=Join-Path $dist "NekoClip-$version-desktop.2-Setup-x64.exe"
+$file=Join-Path $dist "NekoClip-$version-desktop.3-Setup-x64.exe"
 & $compiler.FullName /NOCONFIG /INPUTCHARSET UTF8 /V2 "/DVERSION=$version" "/DOUTFILE=$file" "/DWORK=$work" "$PSScriptRoot\Setup.nsi"
 Assert-NekoExit
 $hash=(Get-FileHash -LiteralPath $file).Hash
