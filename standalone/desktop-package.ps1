@@ -17,6 +17,7 @@ $inputFiles=[ordered]@{
     '请先阅读.txt'="$PSScriptRoot/START.txt"
     'LICENSE'="$root/LICENSE"
     'NOTICE.txt'="$PSScriptRoot/NOTICE.txt"
+    'LINKING-EXCEPTION.txt'="$root/LINKING-EXCEPTION.txt"
     'licenses/idevice.txt'="$root/licenses/device/idevice.txt"
     'licenses/dependencies.txt'="$root/licenses/DEVICE_DEPENDENCIES.txt"
 }

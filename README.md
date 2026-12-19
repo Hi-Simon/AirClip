@@ -1,83 +1,104 @@
-# NekoClip 0.9.4
+<h1 align="center">NekoClip</h1>
 
-在同一可信局域网内，用 iPhone 的系统复制与粘贴和 Windows 的 Ctrl+C、Ctrl+V 双向交换内容。Windows 可以运行独立客户端，也可以把 NekoClip 安装到原版 NekoDrop 3.2.0。两种入口共用同一个 Rust 同步引擎。在 iPhone 上无需安装配套 App，也无需 Mac。
+<p align="center"><strong>在 iPhone 上复制，在 Windows 上按 Ctrl+V。反过来也行。</strong></p>
+<p align="center">
+  <a href="https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.1/NekoClip-0.9.4-Setup-x64.exe"><strong>下载 Windows x64 独立安装版 · 1.97 MiB</strong></a>
+  · <a href="https://github.com/Hi-Simon/NekoClip/releases/tag/v0.9.4-desktop.1">发行说明</a>
+  · <a href="docs/LOCAL-RESOURCES.md">首次使用</a>
+  · <a href="docs/PERFORMANCE.md">性能实测</a>
+  · <a href="docs/BUILD.md">从源码构建</a>
+</p>
 
-**这是供开发者自行构建的源码版。** 0.9.4 会检查 **iOS 27.2.1**，依赖无线开发配对、开发者模式和与设备匹配的临时开发者映像。没有 Apple Handoff 身份。源码、编译和离线测试均不需要手机。使用真机须自备有权使用的开发资源并通过设备验证。
+把 iPhone 备忘录里加粗的中文贴进电脑编辑器，把 Windows 截图贴进手机备忘录，或在资源管理器里粘贴手机上的 PDF。两端都用系统原有的复制和粘贴。iPhone 无需装 App、运行快捷指令或打开网页。
 
-## 适用范围
+> [!IMPORTANT]
+> **下载前请确认**　0.9.4 仅接受 **iOS 27.2.1**，需要开发者模式、同一可信局域网和匹配的 Apple **27B52 Cryptex** 开发资源。安装包不含这些资源。没有旧版完整包时，请先看[如何从已有的开发工具资源准备文件](docs/LOCAL-RESOURCES.md)。尚未确认 Apple 提供适合 Windows 直接导入的完整下载。材料不齐时可安装及打开向导，无法连接手机同步。
 
-| 内容 | 0.9.4 行为 |
-| --- | --- |
-| 纯文字 | 双向传输，保留 Unicode、换行和空白 |
-| 富文本 | 从公开 HTML、RTF 和纯文字重建基本样式。备忘录的 Markdown 仅作伴随格式识别 |
-| 图片 | 单张 PNG、JPEG 和兼容位图。按像素重建，可能丢失元数据 |
-| 文件 | 单独开启后支持 PDF、Office 文档、ZIP、EPUB、部分媒体与文本附件，详见[类型表](standalone/helper/kinds.inc) |
-| 使用边界 | 不支持文件夹、跨设备移动、完整实况照片或保证原样还原的复杂图文混排。文件形式的 HEIC、GIF 与直接粘贴图片是不同路径 |
+<p align="center">
+  <img src="docs/desktop-preview.png" width="360" alt="独立客户端连接示例。可单独开启文件同步、暂停或重连。">
+  <br><sub>独立客户端界面示例，用演示数据渲染</sub>
+</p>
 
-首次配对后，新的复制内容可能覆盖另一端剪贴板。**iPhone 可以在手动粘贴前主动取文件，即使停在主屏幕。** Windows 应用的预览、格式探测也可能提前取数。单条数据受协议、内存余量、解码器和超时约束。应用也可能重新封装附件，重要文件请核对原件。
+## 选择一个入口
 
-## 快速构建
+| | 独立版 | NekoDrop 插件 |
+| --- | --- | --- |
+| 适合谁 | 只需要跨设备剪贴板 | 已在使用原版 NekoDrop 3.2.0 |
+| 怎么安装 | [下载 EXE](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.1/NekoClip-0.9.4-Setup-x64.exe)，普通用户安装，无需编译 | [本机生成 .nekoplugin](docs/BUILD.md)，从宿主插件商店选「从文件安装」 |
+| 日常操作 | 独立窗口与托盘，支持暂停、重连 | 在 NekoDrop 插件设置中开启 |
+| 同步文件 | 内置文件组件，开启后按需运行 | 需手动启动同次构建的 NekoClipFiles |
+| 密集复制 | 直接响应本机变化事件 | 遵守宿主限速，连续读取相隔至少 1,010 ms |
 
-准备 Windows x64、Git、PowerShell 7.4 或更新版、Rust stable MSVC（含 Clippy），以及带 C++ 桌面开发工具和 Windows SDK 的 Visual Studio。文件对象测试需要普通用户的 Windows 交互会话，请使用非管理员的 x64 开发者 PowerShell，在仓库根目录运行。
+两者共用 Rust 同步引擎，分别保存设置和配对。同一时间只开一个入口。安装独立版不会改动 NekoDrop、网卡驱动或系统服务，也不会设置开机自启。资源向导完成校验后退出。
+
+## 第一次使用
+
+1. **安装**　下载 [0.9.4 独立安装程序](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.1/NekoClip-0.9.4-Setup-x64.exe) 和 [SHA-256](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.1/NekoClip-0.9.4-Setup-x64.exe.sha256)。本版未做 Windows 代码签名，请先核对下载来源与摘要。默认安装到 `%LOCALAPPDATA%\Programs\NekoClip Desktop 0.9.4`。
+2. **导入本机资源**　打开 `NekoClip.exe`。已有完整 0.9.4 独立包、插件包或总包时可直接选择。首次使用请准备有权使用的 [Restore 目录和 Apple 根证书，或六个固定文件](docs/LOCAL-RESOURCES.md)。向导只核验与复制所需文件，不会执行旧包里的程序。
+3. **建立配对**　了解 [Apple 开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)的安全影响。两端解锁并连同一个可信 Wi-Fi。确认网络后打开「配对并同步」，在 iPhone「设置 → 开发者 → 配对的电脑」选择 **NekoClip Desktop (Windows)**。配对码只在手机上输入。插件入口显示 **NekoClip (Windows)**。
+4. **试一次复制**　看到已连接后，在手机复制一行普通文字，到 Windows 记事本按 Ctrl+V。再从电脑复制一张截图，粘贴进手机备忘录。需要附件时单独开启「双向同步文件」。
+
+完成资源准备后，只用 Windows 和 iPhone 即可无线配对及日常复制。NekoClip 通过受信任的无线开发连接访问系统剪贴板，不使用 Apple Handoff 身份。项目没有云端剪贴板中转，设备个性化签名仍需按需联系 Apple。
+
+<details>
+<summary>核对安装包、修复和卸载</summary>
+
+在安装包所在目录运行以下 PowerShell 命令。SHA-256 应为 `CA3D29CA5281EB03C86F5D9D964778B3100EF0C6DEEAC1415608A7909F1E493D`。摘要用于比对文件内容，不等同于发布者签名。
 
 ```powershell
-# 第一次只获取固定版本的 Rust 依赖，并运行本地检查
-./build.ps1 -Task Test -FetchDependencies
-
-# 已有依赖后可断网复测
-./build.ps1 -Task Test
-
-# 构建两个入口、同批文件助手，运行文件对象测试
-./build.ps1 -Task Build
+Get-FileHash -Algorithm SHA256 -LiteralPath .\NekoClip-0.9.4-Setup-x64.exe
 ```
 
-如果当前终端找不到 `cl.exe`，可把 `NC_VSDEV` 环境变量指向 Visual Studio 的 `Common7/Tools/Launch-VsDevShell.ps1`。全离线构建可自行准备 Cargo 缓存及原版 `idevice-0.1.68.crate`，将后者放入 `.tools`。项目在本地展开依赖，应用五处握手校验修改并核对固定文件树。脚本不会更改 Cargo 缓存中的上游源码。
+先关闭「配对并同步」，保持两端解锁和网络不变，等临时开发者映像卸载复核完成，再从托盘退出。出现待复核提示时先保留配对和回执，用原入口恢复连接。
 
-`Build` 生成的程序位于 `target/static-094/x86_64-pc-windows-msvc/release/` 和 `target/files-094/`。这一步不会下载开发者映像、安装插件、读取实际剪贴板或发起设备配对。
+- **同版修复**　重新运行安装器并选择原目录，保留已校验的资源副本。目录中有额外文件或安装清单不符时会停止。
+- **卸载**　运行安装目录下的 `Uninstall.exe`，移除受管理的程序、已导入的副本和未变更的快捷方式。原始资源、个人设置与配对保留。要撤销开发信任，请在手机配对列表移除对应电脑。
 
-### 仅限本人设备的本地打包
+</details>
 
-仓库不提供 Apple 开发者映像、证书、已签名个性化材料、NekoDrop 本体或网卡驱动。若有权使用与本版匹配的开发资源，将以下六个文件放到仓库根目录下的 `.private/ddi/`。
+## 能复制什么
 
-- `BuildManifest.plist`、`Image.dmg`
-- `Image.dmg.cryptex_info`、`Image.dmg.root_hash`、`Image.dmg.trustcache`
-- `AppleIncRootCertificate.cer`
+真机记录来自 Windows 11 x64、iPhone 17 Pro Max 与 iOS 27.2.1。表中区分用户反馈、历次插件真机测试及离线实现。此次独立安装器完成了 Windows 离线验收，尚未用它在真机上重跑全套操作。
 
-[本地校验脚本](scripts/ddi-assets.ps1)和[运行时检查](tests/Device/ddi/src/bundle.rs)固定了适用资源及摘要。文件缺失或不匹配时，请停止打包并核对来源。不要跳过校验。打包命令会把本地资源复制到 `dist/`，**请勿把该目录或安装包推送到公开仓库**。
+| 内容 | 已验证 | 仍有限制 |
+| --- | --- | --- |
+| 文字 | 插件双向真机粘贴，保留中文、Emoji、缩进、换行 | 目标应用可能自行调整格式 |
+| 富文本 | 0.9.4 用户确认备忘录加粗文字可回到 Windows。0.9.1 电脑发往手机的中文、🍏、粗体、斜体、下划线通过 | 从 HTML、RTF 和纯文字重建常用样式。复杂排版、图文混排及附件组合尚不完整 |
+| 截图和图片 | 画图与备忘录双向、Codex 截图发往手机通过 | 单张 PNG、JPEG 和兼容位图按像素重建，可能丢失元数据。来源应用须提供可用格式 |
+| PDF | 0.9.1 双向单附件粘贴通过 | 手机备忘录可能重新封装文件。电脑可生成新文件名 |
+| 其他文件 | 已实现 [17 类文件](standalone/helper/kinds.inc)，含 DOCX、XLSX、PPTX、ZIP、EPUB、MOV、MP4、MP3、WAV、CSV 和 Markdown | 各应用兼容性及多选文件仍待真机逐项验证。批次最多 1,024 项 |
+| HEIC、GIF | 可走文件通道 | 直接复制图片依赖来源提供兼容静态图，不保证动画。未支持完整 Live Photo |
+| 目录和剪切 | 当前面向复制 | 暂不支持文件夹或跨设备移动 |
 
-```powershell
-./build.ps1 -Task Package
-```
+**粘贴时机因方向而异。** 电脑收到手机文件后先登记，应用索取时再取内容，预览也可能触发。iPhone 可能在你粘贴之前就向电脑取文件，即使停在主屏幕。建议两分钟内粘贴。按需条目会过期，断线、锁屏或替换剪贴板会影响再次粘贴。大文件仍受协议、可用内存、解码和超时限制。
 
-## 连接与使用
+## 后台占用和时延
 
-1. 让两端连接同一个可信的个人网络，保持解锁。iPhone 需已开启开发者模式，并能看到「设置 → 开发者 → 配对的电脑」。
-2. 在下表中选择一种入口。插件与独立版各自保留设置和配对，同时只运行一种同步模式。
-3. 开启「配对并同步」，在手机选择对应电脑，在手机输入 Windows 显示的配对码。只在自己的设备间完成配对。
-4. 显示连接成功后，先用无隐私样本测试。验证附件时选择支持附件的应用或 Windows 资源管理器，在两分钟内粘贴。记事本只会接收纯文字。
+| 测试条件 | 独立版 | 插件版 |
+| --- | ---: | ---: |
+| 真实进程，关闭同步，末次私有工作集 | 1.92 MiB | 0.86 MiB |
+| 同一观察窗口，总工作集 | 15.64 MiB，结束时 | 7.59 MiB，采样峰值 |
+| 关闭同步时平均 CPU，按一个逻辑核 | 0.0174%，90 秒 | 0.0000%，45.31 秒 |
+| 模拟连续双向复制，私有工作集中位 / 峰值 | 2.12 / 2.64 MiB | 1.99 / 2.58 MiB |
+| 模拟连续复制，文字 / 小图的单核平均 CPU | 0.0625% / 0.4996% | 0.0464% / 0.2317% |
+| 离线文字，手机 → 电脑 P50 / P95 | 15.65 / 16.10 ms | 15.49 / 16.07 ms |
+| 离线文字，电脑 → 手机 P50 / P95 | 15.63 / 16.10 ms | 984.03 / 993.85 ms |
 
-| 入口 | 使用方法 |
-| --- | --- |
-| 原版 NekoDrop | 从「设置 → 插件商店 → 从文件安装」选择生成的 `.nekoplugin` 文件。同步文件还需开启「双向同步文件」，启动同一次构建生成的 `NekoClipFiles-0.9.4.exe` |
-| 独立版 | 解压 `NekoClip-0.9.4-Desktop-x64.zip`，保留完整目录，普通用户运行 `NekoClipDesktop.exe`。确认当前网络后启用。文件功能由内置组件提供 |
+独立客户端 50 次启停，窗口就绪 P50 / P95 为 **122 / 126 ms**，退出后没有残留进程。关闭同步的 90 秒内观测到进程写入 0 字节。插件占用不含宿主和独立助手。
 
-## 隐私、授权和停用
+**以上同步时延是离线应用循环的耗时。** 每种内容每方向各 100 次，模拟连续复制。未包含无线链路、iOS 调度和实际应用粘贴。真机双向 P95、已连接时的常驻占用、大文件峰值、长时间运行及断线恢复仍待实测。[查看测试设计、图片时延、原始数据和复现方法](docs/PERFORMANCE.md)
 
-- 开发配对的权限范围大于剪贴板同步。首次启用请阅读手机和 Windows 上的提示。签名流程按需向 Apple 提交设备个性化签名所需信息。剪贴板内容走本地设备连接。
-- 程序会跳过可识别的私密格式。应用未标记的密码、验证码、链接参数、截图、附件及其元数据仍可能传给对端。处理这类内容前请暂停。
-- 暂停或关闭同步后，请保持原网络和两端解锁，等临时映像卸载确认后再退出或升级。若有待复核提示，保留配对和回执，以原入口重开执行恢复。关闭同步时保留配对，永久撤销可在 iPhone 配对列表移除对应电脑。
-- 报告问题请提供版本、方向、应用类型、脱敏错误和合成复现步骤。不要提交配对码、设备标识、实际剪贴板内容、日志全量转储或开发资源。
+## 隐私与后续工作
 
-## 代码导航
+- 一次绑定一部本人的 iPhone。无线开发配对权限超过剪贴板范围。配对材料由当前 Windows 用户的 DPAPI 保护，停用同步会保留配对。
+- 两端解锁后新的复制可能自动覆盖另一端。程序跳过能识别的私密标记。应用未标记的密码、验证码、链接参数、截图及附件内容仍可能同步，处理前请暂停。
+- 优先补充更多 iOS 版本的兼容验证、映像加载与重连测试、文件助手按需启动，再完善多次粘贴、多文件与混排支持。
+- [反馈问题](https://github.com/Hi-Simon/NekoClip/issues)时请提供版本、方向、应用和无隐私的复现步骤。不要上传原始剪贴板、配对码、设备标识、完整日志或开发资源。
 
-- [双向会话](standalone/src/session.rs)和[Windows 剪贴板桥接](standalone/src/bridge.rs)
-- [富文本筛选](standalone/src/rich.rs)、[格式转换](standalone/src/markup.rs)和[按需取用](standalone/src/demand.rs)
-- [文件通道](standalone/src/file_link.rs)和[Windows 文件助手](standalone/helper/)
-- [无线开发配对](tests/Device/wifi/src/)、[开发映像校验](tests/Device/ddi/src/)和[恢复流程](transport/wireless/src/recovery.rs)
-- [双端模拟](standalone/src/station.rs)和[文件对象测试](standalone/helper/object_tests.cpp)
+## 源码与许可
 
-## 来源与许可
+[对应源码与依赖](https://github.com/Hi-Simon/NekoClip/releases/download/v0.9.4-desktop.1/NekoClip-0.9.4-desktop.1-corresponding-source.zip) · [构建和测试](docs/BUILD.md) · [会话核心](standalone/src/session.rs) · [富文本](standalone/src/rich.rs) · [文件提供器](standalone/helper/) · [独立安装器](installer/)
 
-本仓库由 0.9.4 源码归档整理而来，保留正式同步逻辑。公开版调整了目录和构建脚本，省略仅供本地真机诊断的入口、历史报告、设备记录和安装资源。源码采用 [GPL-2.0-only](LICENSE)。第三方许可见[依赖声明](licenses/DEVICE_DEPENDENCIES.txt)、[idevice 许可](licenses/device/idevice.txt)及[使用说明](standalone/NOTICE.txt)。本许可不覆盖 Apple 或其他项目的独立资源。
+自有代码采用 [GPL-2.0-only](LICENSE)，另附仅限 [ring 0.17.14 的链接例外](LINKING-EXCEPTION.txt)。第三方声明见[依赖许可](licenses/DEVICE_DEPENDENCIES.txt)、[idevice 许可](licenses/device/idevice.txt)及[版本说明](standalone/NOTICE.txt)。公开安装器不包含 Apple 开发者映像、证书、NekoDrop 宿主或网卡驱动。
 
-本项目使用 [idevice 0.1.68](https://crates.io/crates/idevice/0.1.68)，以 [NekoDrop](https://github.com/zheznanohana/nekodrop) 作为可选的原版插件宿主。备忘录格式名称参考 [Pasteboard Viewer](https://github.com/sindresorhus/Pasteboard-Viewer/blob/main/Pasteboard%20Viewer/Pasteboard.swift) 的公开对应关系，未合并其实现。NekoClip 是独立社区项目。
+本项目使用 [idevice 0.1.68](https://crates.io/crates/idevice/0.1.68)，可选 [NekoDrop](https://github.com/zheznanohana/nekodrop) 作插件宿主。备忘录类型名称参考 [Pasteboard Viewer 的格式表](https://github.com/sindresorhus/Pasteboard-Viewer/blob/main/Pasteboard%20Viewer/Pasteboard.swift)，未合并其实现。NekoClip 是独立社区项目。

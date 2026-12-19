@@ -1,0 +1,18 @@
+NekoClip 0.9.4　Windows x64 独立版
+
+1. 以普通用户打开安装目录中的 NekoClip.exe。启动器完成校验后会退出，日常操作由同一份独立程序完成。
+2. 首次使用请选择您有权使用的本地资源。可选择本机 NekoClip 0.9.4 独立包、完整压缩包、同版完整 .nekoplugin 文件，或包含下列六个文件的文件夹。
+   BuildManifest.plist、Image.dmg、Image.dmg.cryptex_info、Image.dmg.root_hash、Image.dmg.trustcache、AppleIncRootCertificate.cer
+   前五项须与本项目固定的 27B52 Cryptex 开发资源匹配。请从自己有权使用的 Xcode 开发资源准备。Apple 开发工具入口 https://developer.apple.com/xcode/resources/ 。
+   最后一项为 Apple 的根证书文件，请在 https://www.apple.com/certificateauthority/ 选择 Apple Inc. Root。向导不向 Windows 安装证书，不执行所选包中的程序，不上传文件。
+   完整目录示例、摘要及缺失材料的处理见 https://github.com/Hi-Simon/NekoClip/blob/v0.9.4-desktop.1/docs/LOCAL-RESOURCES.md 。
+   没有匹配资源也可完成程序安装和打开向导，但无法开始同步。
+3. 资源验证通过后，点击「启动 NekoClip」。本版要求 iOS 27.2.1、开发者模式、两端解锁且位于同一可信局域网。
+4. 确认网络并打开「配对并同步」。在 iPhone 的「设置 → 开发者 → 配对的电脑」选择 NekoClip Desktop (Windows)，在手机输入电脑显示的配对码。
+5. 无线开发配对权限大于剪贴板访问。程序会按需向 Apple 申请签名并临时加载开发者映像。文件另行启用。内容可能在按下粘贴前就发给手机，请先暂停再复制私密内容。
+
+卸载或修复前，请先关闭同步，待临时开发者映像卸载完成后从托盘退出。卸载请运行安装目录中的 Uninstall.exe。
+卸载会移除安装目录内的资源副本和未被修改的快捷方式。不会删除原始资源、已保存的个人设置或系统配对。如需撤销信任，请同时在 iPhone 的配对列表移除该条目。
+
+项目 https://github.com/Hi-Simon/NekoClip
+许可见 LICENSE、LINKING-EXCEPTION.txt 和 licenses 目录。
