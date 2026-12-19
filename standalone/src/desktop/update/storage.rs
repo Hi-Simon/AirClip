@@ -16,8 +16,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 const MARKER: &str = "owner.ini";
-const OWNER: &str = "[NekoClip]\r\nUpdate=Desktop-v1\r\n";
-pub(super) const DIR: &str = ".nekoclip-update";
+const OWNER: &str = "[AirClip]\r\nUpdate=Desktop-v1\r\n";
+pub(super) const DIR: &str = ".airclip-update";
 pub(super) const HELPER: &str = "apply.exe";
 pub(super) const BUNDLE: &str = "ready.nku";
 pub(super) const INCOMPLETE: &str = "download.part";

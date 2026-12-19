@@ -5,9 +5,9 @@
 param([Parameter(Mandatory)]$Verified,[Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$PublicFile,[Security.Cryptography.ECDsa]$Issuer,[switch]$VerifyOnly)
 $ErrorActionPreference='Stop'
-$names=@('NekoClipDesktop.exe','请先阅读.txt','LICENSE','licenses/LINKING-EXCEPTION.txt',
+$names=@('AirClip.exe','请先阅读.txt','LICENSE','licenses/LINKING-EXCEPTION.txt',
     'NOTICE.txt','licenses/idevice.txt','licenses/dependencies.txt')
-$dest=Join-Path ([IO.Path]::GetDirectoryName($verified.包)) "NekoClip-$version-Desktop-x64.nku"
+$dest=Join-Path ([IO.Path]::GetDirectoryName($verified.包)) "AirClip-$version-Desktop-x64.nku"
 $keyText=[IO.File]::ReadAllText("$PublicFile").Trim()
 $key=[Convert]::FromBase64String($keyText)
 if ($key.Length -ne 65 -or $key[0] -ne 4) { throw '发布公钥格式错误。' }
@@ -41,7 +41,7 @@ try {
         }
     } finally { $zip.Dispose() }
     $compressed=$blob.ToArray()
-    $writer.Write([Text.Encoding]::ASCII.GetBytes("NekoClip/desktop/windows-x64/stable/1"+[char]10))
+    $writer.Write([Text.Encoding]::ASCII.GetBytes("AirClip/desktop/windows-x64/stable/1"+[char]10))
     foreach ($n in $version.Split('.')) { $writer.Write([uint32]$n) }
     $writer.Write([uint32]$compressed.Length)
     $writer.Write([Security.Cryptography.SHA256]::HashData($compressed))

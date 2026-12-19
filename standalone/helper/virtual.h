@@ -187,8 +187,8 @@ struct Source final:RuntimeClass<RuntimeClassFlags<ClassicCom>,IDataObject>{
                 auto still=[](DWORD k){return k==8||k==10||k==18;};
                 const bool pair=files.size()==2&&((still(files[0].kind)&&files[1].kind==12)||
                     (still(files[1].kind)&&files[0].kind==12));
-                if(files.size()>1&&!pair)swprintf_s(d.cFileName,L"NekoClip-%016llX-%03u.%s",nonce,i+1,ext);
-                else swprintf_s(d.cFileName,L"NekoClip-%016llX.%s",nonce,ext);
+                if(files.size()>1&&!pair)swprintf_s(d.cFileName,L"AirClip-%016llX-%03u.%s",nonce,i+1,ext);
+                else swprintf_s(d.cFileName,L"AirClip-%016llX.%s",nonce,ext);
             }
             return block(out,buffer.get(),length);
         }

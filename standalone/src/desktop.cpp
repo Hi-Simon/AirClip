@@ -21,7 +21,7 @@
 
 namespace ui {
 using namespace panel;
-constexpr wchar_t title[]=L"NekoClip · 无线剪贴板";
+constexpr wchar_t title[]=L"AirClip · 无线剪贴板";
 constexpr wchar_t windowClass[]=L"NekoClip.Desktop.Panel.v1";
 constexpr wchar_t checkClass[]=L"NekoClip.Desktop.Check.v1";
 constexpr UINT trayEvent=WM_APP+31,update=WM_APP+32,finished=WM_APP+33;
@@ -117,7 +117,7 @@ struct App {
         if(IsWindowVisible(main))RedrawWindow(main,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
         if(state.tray){
             wchar_t tip[128]{};
-            swprintf_s(tip,L"NekoClip · %s",state.badge());
+            swprintf_s(tip,L"AirClip · %s",state.badge());
             if(wcscmp(tip,notify.szTip)!=0){
                 wcscpy_s(notify.szTip,tip);
                 Shell_NotifyIconW(NIM_MODIFY,&notify);
@@ -130,7 +130,7 @@ struct App {
         notify.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;
         notify.uCallbackMessage=trayEvent;
         notify.hIcon=icon;
-        wcscpy_s(notify.szTip,L"NekoClip");
+        wcscpy_s(notify.szTip,L"AirClip");
         state.tray=Shell_NotifyIconW(NIM_ADD,&notify)!=FALSE;
         if(!state.tray&&!IsWindowVisible(main)&&!state.closing&&initialized)restore();
     }
@@ -142,7 +142,7 @@ struct App {
         if(state.closing||modal)return;
         const auto popup=CreatePopupMenu();
         if(!popup)return;
-        AppendMenuW(popup,MF_STRING,4001,L"打开 NekoClip");
+        AppendMenuW(popup,MF_STRING,4001,L"打开 AirClip");
         AppendMenuW(popup,MF_GRAYED,0,state.badge());
         if(state.has(enabled)){
             AppendMenuW(popup,MF_STRING,suspend,state.button(suspend));
@@ -284,7 +284,7 @@ struct App {
             redraw();
             if(state.checkFailed()&&!state.checking()){
                 manualCheck=false;
-                MessageBoxW(main,state.updateText.c_str(),L"NekoClip · 更新",MB_OK|MB_ICONWARNING);
+                MessageBoxW(main,state.updateText.c_str(),L"AirClip · 更新",MB_OK|MB_ICONWARNING);
             }
         }
     }
@@ -295,7 +295,7 @@ struct App {
         case networks:manage();break;
         case autostart:{
             const bool enable=!state.loginOn;
-            if(enable&& !confirm(L"登录 Windows 时自动启动 NekoClip 吗？\n\n只在当前用户登录时收到托盘。沿用同步开关、暂停状态和可信网络。可在这里关闭。",false))break;
+            if(enable&& !confirm(L"登录 Windows 时自动启动 AirClip 吗？\n\n只在当前用户登录时收到托盘。沿用同步开关、暂停状态和可信网络。可在这里关闭。",false))break;
             auto result=login::set(runKey,path,enable);
             readLogin();redraw();
             if(!result)MessageBoxW(main,L"未能更改登录启动项，请核对程序路径和当前 Windows 用户权限。",title,MB_OK|MB_ICONWARNING);
@@ -424,7 +424,7 @@ struct App {
                 if(manualCheck&&!state.checking()){
                     manualCheck=false;
                     if(!modal&&IsWindowVisible(main)&&!state.locked)
-                        MessageBoxW(main,state.updateText.c_str(),L"NekoClip · 更新",
+                        MessageBoxW(main,state.updateText.c_str(),L"AirClip · 更新",
                             MB_OK|(state.checkFailed()?MB_ICONWARNING:MB_ICONINFORMATION));
                 }
             }
@@ -475,7 +475,7 @@ struct App {
         if(!SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0))
             area={0,0,GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)};
         const int w=r.right-r.left,h=r.bottom-r.top;
-        if(!CreateWindowExW(0,wc.lpszClassName,state.diagnostic?L"NekoClip · 托盘诊断":title,style,std::max(area.left,(area.left+area.right-w)/2),
+        if(!CreateWindowExW(0,wc.lpszClassName,state.diagnostic?L"AirClip · 托盘诊断":title,style,std::max(area.left,(area.left+area.right-w)/2),
             std::max(area.top,(area.top+area.bottom-h)/2),w,h,nullptr,nullptr,wc.hInstance,this))return 1;
         if(probe){DestroyWindow(main);return 0;}
         DWORD corners=2;DwmSetWindowAttribute(main,33,&corners,sizeof(corners));

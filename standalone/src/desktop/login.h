@@ -4,7 +4,7 @@
 #include <string>
 namespace login {
 constexpr wchar_t key[]=LR"(Software\Microsoft\Windows\CurrentVersion\Run)";
-constexpr wchar_t name[]=L"NekoClipDesktop";
+constexpr wchar_t name[]=L"AirClip";
 enum class State { off, on, conflict, unavailable };
 inline std::wstring make(const std::wstring& path) {
     if(path.size()<4 || path[1]!=L':' || path[2]!=L'\\' ||

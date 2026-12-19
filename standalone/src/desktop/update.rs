@@ -49,9 +49,9 @@ impl Error {
             Self::Disk => "请检查安装目录的写入权限、空闲空间和文件占用",
             Self::Layout => "请使用完整安装版或在本机固定磁盘解压完整独立版",
             Self::Preferences => "更新偏好无法读写，已暂停自动检查",
-            Self::Busy => "另一个 NekoClip 实例正在运行，已推迟更新",
+            Self::Busy => "另一个 AirClip 实例正在运行，已推迟更新",
             Self::Probe => "新版启动自检失败，已恢复旧版",
-            Self::Recovery => "未能完全恢复旧版，请保留 .nekoclip-update 目录并重新安装独立版",
+            Self::Recovery => "未能完全恢复旧版，请保留 .airclip-update 目录并重新安装独立版",
             Self::Stopped => "已推迟更新，配对和设置保留",
         }
     }
@@ -224,7 +224,7 @@ impl Runtime {
         let root = Root::current(false)?;
         let epoch = EPOCH.load(Ordering::Acquire);
         std::thread::Builder::new()
-            .name("nekoclip-update".into())
+            .name("airclip-update".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(|| check(root, manual, epoch))
                     .unwrap_or(Err(Error::Network));

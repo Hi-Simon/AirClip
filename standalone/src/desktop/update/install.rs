@@ -210,7 +210,7 @@ fn record_version(root: &Root, version: Version) {
     unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NekoClipDesktop"),
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AirClip"),
             0,
             KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY,
             &mut key,

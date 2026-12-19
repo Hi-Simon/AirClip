@@ -185,7 +185,7 @@ impl Reader {
         // SAFETY: 参数来自内置资源表。所有输入都是 NUL 结尾的 UTF-16，Windows 使用默认 TLS 验证。
         let (session, connection, request) = unsafe {
             let s = Handle::valid(WinHttpOpen(
-                w!("NekoClip (Windows x64)"),
+                w!("AirClip (Windows x64)"),
                 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 null(),
                 null(),

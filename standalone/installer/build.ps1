@@ -8,13 +8,14 @@ $ErrorActionPreference='Stop'
 $desktop=& "$PSScriptRoot/../desktop-package.ps1" -VerifyOnly
 $dist=Join-Path $root 'dist'
 . "$PSScriptRoot/../release.ps1"
-$out=Join-Path $dist "NekoClip-$desktopVersion-Desktop-Setup-x64.exe"
+$out=Join-Path $dist "AirClip-$desktopVersion-Desktop-Setup-x64.exe"
 $scriptPath=Join-Path $PSScriptRoot 'desktop.nsi'
 $scriptHash=(Get-FileHash -LiteralPath $scriptPath).Hash
 $pin='65343C225EC88393CC4453B0963CAF63F763F42F48CB55736D51893FF2E29D4A'
 if(!$VerifyOnly){
     if(!$MakeNSIS){
-        $MakeNSIS=$env:NEKOCLIP_NSIS
+        $MakeNSIS=$env:AIRCLIP_NSIS
+        if(!$MakeNSIS){$MakeNSIS=$env:NEKOCLIP_NSIS}
         if(!$MakeNSIS){
             $MakeNSIS=(Get-Command 'makensis.exe' -CommandType Application -ErrorAction Stop|Select-Object -First 1).Source
         }

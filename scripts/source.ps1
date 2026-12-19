@@ -14,7 +14,7 @@ $commit=git -C $root rev-parse HEAD
 Assert-NekoExit
 $tree=git -C $root -c core.quotepath=false ls-tree -r --name-only HEAD
 Assert-NekoExit
-if(@($tree|Where-Object {$_ -match '(?i)(?:\.(?:exe|dll|cer|dmg|plist|pfx|p12|dpapi|v1|v2|pending|key|zip|nekoplugin|p8|pem|snk|nku|crate|log|csv|sqlite|db|pdb)$|(?:^|/)(?:target|dist|\.private|\.tools|\.git|Downloads|reports|Recovery|ReleaseSigning|\.nekoclip-update)/)'}).Count){throw 'Git 跟踪文件可能含有私人或编译产物'}
+if(@($tree|Where-Object {$_ -match '(?i)(?:\.(?:exe|dll|cer|dmg|plist|pfx|p12|dpapi|v1|v2|pending|key|zip|nekoplugin|p8|pem|snk|nku|crate|log|csv|sqlite|db|pdb)$|(?:^|/)(?:target|dist|\.private|\.tools|\.git|Downloads|reports|Recovery|ReleaseSigning|\.airclip-update|\.nekoclip-update)/)'}).Count){throw 'Git 跟踪文件可能含有私人或编译产物'}
 $manifest=Join-Path $root 'standalone/Cargo.toml'
 $lock=[IO.File]::ReadAllText((Join-Path $root 'standalone/Cargo.lock')).Replace([string][char]13,'')
 $hashes=@{}
@@ -43,10 +43,10 @@ foreach($entry in $metadata.packages|Sort-Object name,version){
 }
 if($bundles.Count -ne 159){throw '依赖树发生变化，先重新核对许可与对应源码范围'}
 . "$root/standalone/release.ps1"
-$file=Join-Path $dist "NekoClip-$desktopVersion-Desktop-source.zip"
+$file=Join-Path $dist "AirClip-$desktopVersion-Desktop-source.zip"
 $temp=Join-Path $dist ([Guid]::NewGuid().ToString('N')+'.tmp')
 try{
-    git -C $root archive --format=zip '--prefix=NekoClip/' "--output=$temp" $commit
+    git -C $root archive --format=zip '--prefix=AirClip/' "--output=$temp" $commit
     Assert-NekoExit
     $zip=[IO.Compression.ZipFile]::Open($temp,[IO.Compression.ZipArchiveMode]::Update)
     try{
@@ -57,7 +57,7 @@ try{
             if((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw '依赖源码必须为常规文件'}
             $hash=$member.Value[1]
             if((Get-FileHash -LiteralPath $path).Hash -cne $hash){throw "依赖内容变化 $name"}
-            $entry=$zip.CreateEntry("NekoClip/third-party/$name",[IO.Compression.CompressionLevel]::NoCompression)
+            $entry=$zip.CreateEntry("AirClip/third-party/$name",[IO.Compression.CompressionLevel]::NoCompression)
             $entry.LastWriteTime=[DateTimeOffset]::new(2026,12,19,0,0,0,[TimeSpan]::Zero)
             $inputFile=[IO.File]::OpenRead($path)
             try{
@@ -66,17 +66,17 @@ try{
             }finally{$inputFile.Dispose()}
             $list.Add("$hash  $name")
         }
-        $reader=$zip.CreateEntry('NekoClip/third-party/SHA256SUMS.txt')
+        $reader=$zip.CreateEntry('AirClip/third-party/SHA256SUMS.txt')
         $writer=[IO.StreamWriter]::new($reader.Open(),[Text.UTF8Encoding]::new($false))
         try{$writer.WriteLine(($list -join [Environment]::NewLine))}finally{$writer.Dispose()}
     }finally{$zip.Dispose()}
     $zip=[IO.Compression.ZipFile]::OpenRead($temp)
     try{
         foreach($key in $bundles.Keys){
-            $stream=$zip.GetEntry("NekoClip/third-party/$key").Open()
+            $stream=$zip.GetEntry("AirClip/third-party/$key").Open()
             try{if((Get-FileHash -InputStream $stream).Hash -cne $bundles[$key][1]){throw "依赖回读失败 $key"}}finally{$stream.Dispose()}
         }
-        if(!$zip.GetEntry('NekoClip/standalone/src/desktop_main.rs') -or !$zip.GetEntry('NekoClip/standalone/installer/desktop.nsi') -or !$zip.GetEntry('NekoClip/standalone/update/publisher.pub') -or !$zip.GetEntry('NekoClip/LINKING-EXCEPTION.txt')){throw '归档缺少关键文件'}
+        if(!$zip.GetEntry('AirClip/standalone/src/desktop_main.rs') -or !$zip.GetEntry('AirClip/standalone/installer/desktop.nsi') -or !$zip.GetEntry('AirClip/standalone/update/publisher.pub') -or !$zip.GetEntry('AirClip/LINKING-EXCEPTION.txt')){throw '归档缺少关键文件'}
     }finally{$zip.Dispose()}
     [IO.File]::Move($temp,$file,$true)
     $digest=(Get-FileHash -LiteralPath $file).Hash

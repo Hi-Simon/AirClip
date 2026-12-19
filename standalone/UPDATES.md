@@ -1,21 +1,17 @@
-# NekoClip 独立版自动更新
+# AirClip 独立版自动更新
 
-## 已安装旧版本
+## 安装独立版
 
-0.9.6 及更早版本没有内置更新入口。**只需手动过渡一次。**
+从[正式发布页](https://github.com/Hi-Simon/AirClip/releases/latest)下载 `AirClip-0.9.8-Desktop-Setup-x64.exe`。默认安装到 `%LOCALAPPDATA%\Programs\AirClip`。从开始菜单打开「AirClip 独立版」或运行安装目录里的 `AirClip.exe`。安装时无需下载源代码或手动打开 `.nku`。
 
-1. 如果在旧程序中启用过「登录时启动」，先取消它。关闭同步并等临时映像复核结束，从托盘退出。保留 iPhone 开发配对。
-2. 使用原 Windows 账户安装 `NekoClip-0.9.7-Desktop-Setup-x64.exe`。默认目录为 `%LOCALAPPDATA%\Programs\NekoClip Desktop`。如提示已安装，使用该版本的卸载器先移除程序，保留个人数据，然后再安装。源码 ZIP 不能当作安装包。
-3. 从新快捷方式或 `NekoClipDesktop.exe` 启动，核对右上角版本。独立版沿用当前用户的配对、网络列表、文件选项、暂停状态和资源缓存。先前手动关闭的同步需要自行重新打开。若需要随登录启动，在新路径重新打开该选项。后续应用内更新沿用路径，不改启动项。
-
-插件的配对与独立版相互独立。请勿让两者同时启用同步。更新独立版无需修改 NekoDrop、网卡驱动或手机设置。
+需要重新安装时，先关闭登录启动和同步，等手机临时映像卸载复核结束，从托盘退出，再用 Windows「已安装的应用」卸载程序。保留手机配对和用户数据，使用同一 Windows 账户安装后按需重新启用。
 
 ## 核对下载
 
-在[发行页](https://github.com/Hi-Simon/NekoClip/releases/tag/v0.9.7)下载对应的 .sha256 文件，与安装包放在同一文件夹。打开这个目录的 PowerShell，核对下载是否完整。
+在[发行页](https://github.com/Hi-Simon/AirClip/releases/tag/v0.9.8)下载对应的 .sha256 文件，与安装包放在同一文件夹。打开这个目录的 PowerShell，核对下载是否完整。
 
 ~~~powershell
-$name = 'NekoClip-0.9.7-Desktop-Setup-x64.exe'
+$name = 'AirClip-0.9.8-Desktop-Setup-x64.exe'
 $expected = (Get-Content -LiteralPath "$name.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash -ne $expected) {
     throw '安装包摘要不一致，请勿运行'
@@ -37,7 +33,7 @@ if ((Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash -ne $expected) {
 | 关闭自动更新 | 停止后续自动请求和自动安装。已在执行的网络调用到达取消点后停止，已下载的有效包仍可手动安装 |
 | 临时映像待复核 | 推迟安装。回到可信网络，解锁已配对的 iPhone，等原版本处理回执。请保留配对与回执 |
 
-更新请求使用 [GitHub 正式发布链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)。检查入口为 [Hi-Simon/NekoClip 的最新发布](https://github.com/Hi-Simon/NekoClip/releases/latest)，无需登录或令牌。GitHub 可见正常 HTTPS 请求的来源 IP、客户端标识、路径及所需的版本和平台。请求不携带配对文件、手机标识、剪贴板、Windows 用户名或局域网名称。检查不依赖手机连接。
+更新请求使用 [GitHub 正式发布链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)。检查入口为 [Hi-Simon/AirClip 的最新发布](https://github.com/Hi-Simon/AirClip/releases/latest)，无需登录或令牌。GitHub 可见正常 HTTPS 请求的来源 IP、客户端标识、路径及所需的版本和平台。请求不携带配对文件、手机标识、剪贴板、Windows 用户名或局域网名称。检查不依赖手机连接。
 
 ## 安装与恢复
 
@@ -58,10 +54,10 @@ flowchart LR
 ```
 
 - 常驻部分使用主窗口计时器。只在检查和下载时短暂创建一条工作线程，窗口未运行时没有计划任务、服务或守护程序。临时更新副本独占应用实例，只在安装时运行。新版本以隐藏自检模式创建原生窗口并返回版本码，期间不加载用户配置或连接手机。
-- 数据仍位于 `%LOCALAPPDATA%\NekoClip\Desktop\v1`。单独的 `updates-v1.cfg` 只存更新开关和下次检查时间。更新检查不需要解密设备身份。卸载保留用户数据。
-- 更新临时文件只出现在安装目录下带有所有权标记的 `.nekoclip-update`。只使用预定的文件名。程序拒绝目录链接、远程盘、移动盘、缺损发行目录和不认识的暂存文件。程序目录应由当前账户控制。
+- 全新安装使用 `%LOCALAPPDATA%\AirClip\Desktop\v1`。同一 Windows 用户已有独立版配置时沿用原数据目录，不搬移配对文件。单独的 `updates-v1.cfg` 只存更新开关和下次检查时间。更新检查不需要解密设备身份。卸载保留用户数据。
+- 更新临时文件只出现在安装目录下带有所有权标记的 `.airclip-update`。只使用预定的文件名。程序拒绝目录链接、远程盘、移动盘、缺损发行目录和不认识的暂存文件。程序目录应由当前账户控制。
 - 下载不完整、签名或版本不一致时保留旧程序。安装时先验证和解压，再备份，最后使用同一卷内的逐文件改名。替换失败或自检失败会尝试恢复已替换的全部成员，并阻止同一失败版本反复自动重启。确认磁盘空间、权限或占用问题解决后可再手动检查。
-- 多文件替换无法提供整目录断电原子性。若遇突然断电、回滚受阻或提示无法恢复，请保留 `.nekoclip-update` 中的 `old-*`，将经过核对的完整发行包安装到新目录。不要删除个人数据或使用其他人的配对。程序只复核自检范围，无法保证日后运行或手机互通没有回归。
+- 多文件替换无法提供整目录断电原子性。若遇突然断电、回滚受阻或提示无法恢复，请保留 `.airclip-update` 中的 `old-*`，将经过核对的完整发行包安装到新目录。不要删除个人数据或使用其他人的配对。程序只复核自检范围，无法保证日后运行或手机互通没有回归。
 - 更新包仅更换主程序、请先阅读、许可证、声明和三份依赖许可。安装器、卸载器、签名密钥、Apple 映像和驱动都不在自动更新包内。若未来改变安装布局或签名信任根，需要兼容过渡或重新手动安装。
 
 ## 维护者发布步骤
@@ -76,17 +72,18 @@ flowchart LR
 cargo test --offline --locked --manifest-path ./standalone/Cargo.toml --lib -- --exact desktop::update::tests::signed_release_matches_every_packaged_file --ignored
 ```
 
-4. 发布到同一 GitHub 仓库时，先创建草稿并上传签名更新包、安装器、相应源码以及三份校验文件。示例标签为 `v0.9.7`，对应更新附件必须准确命名为 `NekoClip-0.9.7-Desktop-x64.nku`。核对后再发布为 Latest 正式版。GitHub 自动生成的源码归档或单独的 Setup 无法触发更新。客户端兼容早期的 `v0.9.4-desktop.3` 标签，比较三段数字，不把后缀当成独立升级号。新版本应递增三段数字。
-5. 对照公开标签与附件摘要后，用上一版独立目录的测试实例验证更新。以下显式测试只读取公开标签和历史校验文件，不发布内容。实际新版本的 GitHub 端到端测试应单独记录。
+4. 发布到同一 GitHub 仓库时，先创建草稿并上传签名更新包、安装器、相应源码以及三份校验文件。示例标签为 `v0.9.8`，对应更新附件必须准确命名为 `AirClip-0.9.8-Desktop-x64.nku`。核对后再发布为 Latest 正式版。GitHub 自动生成的源码归档或单独的 Setup 无法触发更新。客户端只接受形如 `v主版本.次版本.修订号` 的正式标签。
+5. 在对应版本的构建目录运行以下联网验证。第一项获取最新发布及安装包校验文件，第二项核对同版本不重复下载，再使用临时目录模拟较低版本下载更新，验签后逐字节比对本地包。两项均不执行网络下载的程序。
 
 ```powershell
 cargo test --offline --locked --manifest-path ./standalone/Cargo.toml --lib -- --exact desktop::update::github::tests::public_github --ignored --nocapture
+cargo test --offline --locked --manifest-path ./standalone/Cargo.toml --lib -- --exact desktop::update::tests::published_update_matches_local_bundle --ignored --nocapture
 ```
 
 ## 信任与维护
 
 - 仅允许公开仓库的规范标签。下载地址由程序按版本生成。WinHTTP 保持系统 TLS 证书检查，禁止自动跳转、身份验证和 Cookie，只允许 HTTPS 跳转到列出的 GitHub 附件域名。遇到未识别的镜像、新域名或跳转则停止。
-- 更新包以 `NekoClip/desktop/windows-x64/stable/1` 加换行开头，接三个小端 32 位版本字段、压缩长度、压缩体 SHA-256、七个成员各自的长度和 SHA-256。头部签名采用 ECDSA P-256、SHA-256 和 [P1363 固定宽度格式](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.dsasignatureformat)。随后是 64 字节签名及 zlib 数据。程序用 ring 复核，先验签和压缩体摘要，再按固定顺序限长解压。包与展开成员总量各不超过 32 MiB，此限制只针对程序更新。
+- 更新包以 `AirClip/desktop/windows-x64/stable/1` 加换行开头，接三个小端 32 位版本字段、压缩长度、压缩体 SHA-256、七个成员各自的长度和 SHA-256。头部签名采用 ECDSA P-256、SHA-256 和 [P1363 固定宽度格式](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.dsasignatureformat)。随后是 64 字节签名及 zlib 数据。程序用 ring 复核，先验签和压缩体摘要，再按固定顺序限长解压。包与展开成员总量各不超过 32 MiB，此限制只针对程序更新。
 - 公钥位于 [publisher.pub](update/publisher.pub)。维护者私钥由 [Windows 当前用户 DPAPI](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.protecteddata.protect) 保护，单独保存在项目之外的本机用户目录中。请勿把该目录放进仓库、构建包或公开附件。其他同用户进程也可能访问密钥，应保护本机账户和构建环境。私钥不可用时不能继续签发旧客户端信任的包。只复制该加密文件到另一账户不足以恢复身份。
 - `issuer.ps1 -Initialize` 只用于创建全新项目身份，检测到公钥或密钥文件时拒绝覆盖。常规发布不运行初始化。签名用于程序内验包，不代表 Windows Authenticode 代码签名。首次安装仍需独立确认分发来源。
 - 实现见 [协调与偏好](src/desktop/update.rs)、[GitHub 请求](src/desktop/update/github.rs)、[签名和解压](src/desktop/update/package.rs)、[文件保护](src/desktop/update/storage.rs)、[替换与回滚](src/desktop/update/install.rs)。[离线跨进程验证](update/check.ps1) 使用一次性密钥和本地 HTTP 响应替身，无法给正式版本发行更新。

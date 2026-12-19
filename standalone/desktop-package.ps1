@@ -8,11 +8,11 @@ $ErrorActionPreference='Stop'
 . "$PSScriptRoot/release.ps1"
 $version=$desktopVersion
 $dist=Join-Path $root 'dist'
-$dir=Join-Path $dist "NekoClip-$version-Desktop-Auto"
-$out=Join-Path $dist "NekoClip-$version-Desktop-x64.zip"
-$original=Join-Path $release 'nekoclip-desktop.exe'
+$dir=Join-Path $dist "AirClip-$version-Desktop-Auto"
+$out=Join-Path $dist "AirClip-$version-Desktop-x64.zip"
+$original=Join-Path $release 'airclip-desktop.exe'
 $inputFiles=[ordered]@{
-    'NekoClipDesktop.exe'=$original
+    'AirClip.exe'=$original
     '请先阅读.txt'="$PSScriptRoot/START.txt"
     'LICENSE'="$root/LICENSE"
     'licenses/LINKING-EXCEPTION.txt'="$root/LINKING-EXCEPTION.txt"
@@ -105,4 +105,4 @@ if(!$VerifyOnly){
 Test-NekoPortable $out
 $hash=(Get-FileHash -LiteralPath $out).Hash
 if((Get-Content -LiteralPath "$out.sha256" -Raw).Trim() -cne "$hash  $([IO.Path]::GetFileName($out))"){throw '独立包摘要错误'}
-[pscustomobject]@{独立版=$dir;包=$out;程序字节=(Get-Item -LiteralPath $original).Length;压缩字节=(Get-Item -LiteralPath $out).Length;逐项核验=$inputFiles.Count;程序摘要=$hashes['NekoClipDesktop.exe'];摘要=$hash}
+[pscustomobject]@{独立版=$dir;包=$out;程序字节=(Get-Item -LiteralPath $original).Length;压缩字节=(Get-Item -LiteralPath $out).Length;逐项核验=$inputFiles.Count;程序摘要=$hashes['AirClip.exe'];摘要=$hash}

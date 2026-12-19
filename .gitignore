@@ -50,5 +50,8 @@
 *.jks
 *.inputs.json
 **/ReleaseSigning/
+**/.airclip-update/
 **/.nekoclip-update/
 **/third-party/
+# 旧版的模拟截图已由可审阅的 AirClip 示意图取代。
+/docs/desktop-preview.png

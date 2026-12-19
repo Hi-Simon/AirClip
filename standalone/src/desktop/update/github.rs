@@ -7,8 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const REPO: &str = "/Hi-Simon/NekoClip/releases/";
-const TAG: &str = "https://github.com/Hi-Simon/NekoClip/releases/tag/";
+const REPO: &str = "/Hi-Simon/AirClip/releases/";
+const TAG: &str = "https://github.com/Hi-Simon/AirClip/releases/tag/";
 const CDN: &[&str] = &[
     "release-assets.githubusercontent.com",
     "objects.githubusercontent.com",
@@ -24,17 +24,7 @@ pub(super) struct Release {
 impl Release {
     fn parse(location: &str) -> Result<Self> {
         let tag = location.strip_prefix(TAG).ok_or(Error::Source)?;
-        let major = tag.strip_prefix('v').ok_or(Error::Source)?;
-        // 兼容早期独立版的 v0.9.4-desktop.3 标签。这些旧包不进入自动安装流。
-        let base = match major.split_once("-desktop.") {
-            Some((ver, n))
-                if !n.is_empty() && n.len() <= 5 && n.bytes().all(|c| c.is_ascii_digit()) =>
-            {
-                ver
-            }
-            None => major,
-            _ => return Err(Error::Source),
-        };
+        let base = tag.strip_prefix('v').ok_or(Error::Source)?;
         let version = Version::parse(base).ok_or(Error::Source)?;
         Ok(Self {
             version,
@@ -42,7 +32,7 @@ impl Release {
         })
     }
     fn asset(&self) -> String {
-        format!("NekoClip-{}-Desktop-x64.nku", self.version)
+        format!("AirClip-{}-Desktop-x64.nku", self.version)
     }
 }
 
@@ -146,15 +136,16 @@ mod tests {
     #[test]
     fn accept_only_exact_repository_and_stable_versions() {
         for (name, v) in [
-            ("v0.9.4-desktop.3", [0, 9, 4]),
+            ("v0.9.8", [0, 9, 8]),
             ("v0.10.0", [0, 10, 0]),
             ("v1.2.30", [1, 2, 30]),
         ] {
             let r = Release::parse(&format!("{TAG}{name}")).unwrap();
             assert_eq!(r.version, Version(v));
-            assert_eq!(r.asset(), format!("NekoClip-{}-Desktop-x64.nku", r.version));
+            assert_eq!(r.asset(), format!("AirClip-{}-Desktop-x64.nku", r.version));
         }
         for x in [
+            "v0.9.4-desktop.3",
             "v0.9.8-rc1",
             "v0.9.8+beta",
             "main",
@@ -169,7 +160,10 @@ mod tests {
         ] {
             assert!(Release::parse(&format!("{TAG}{x}")).is_err(), "{x}");
         }
-        assert!(Release::parse("https://github.com/Someone/NekoClip/releases/tag/v9.9.9").is_err());
+        for other in ["Someone/AirClip", "Hi-Simon/NekoClip"] {
+            let url = format!("https://github.com/{other}/releases/tag/v9.9.9");
+            assert!(Release::parse(&url).is_err());
+        }
     }
     #[test]
     fn only_exact_https_asset_hosts_with_no_auth_or_fragment() {
@@ -195,9 +189,8 @@ mod tests {
     fn public_github() {
         let current = latest().expect("GitHub 发布标签");
         eprintln!("GitHub 最新发布 {}", current.tag);
-        let historic = Release::parse(&format!("{TAG}v0.9.4-desktop.3")).unwrap();
-        let file = "NekoClip-0.9.4-desktop.3-Setup-x64.exe.sha256";
-        let data = asset(&historic, file, &|| false).expect("GitHub 发布附件");
+        let file = format!("AirClip-{}-Desktop-Setup-x64.exe", current.version);
+        let data = asset(&current, &format!("{file}.sha256"), &|| false).expect("GitHub 发布附件");
         let mut buf = [0; 512];
         let mut len = 0;
         loop {
@@ -215,7 +208,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(parts[0].len(), 64);
         assert!(parts[0].bytes().all(|c| c.is_ascii_hexdigit()));
-        assert!(parts.last().is_some_and(|x| x.ends_with("Setup-x64.exe")));
+        assert_eq!(parts.last().unwrap().trim_start_matches('*'), file);
         eprintln!("已核对公开校验文件格式，{} 字节", len);
     }
 }

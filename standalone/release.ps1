@@ -17,7 +17,7 @@ function Build-NekoClipRelease {
             @{path=$workspace;label='workspace'},
             @{path=$env:RUSTUP_HOME;label='toolchain'},
             @{path=$env:CARGO_HOME;label='cargo'},
-            @{path=$root;label='NekoClip'}
+            @{path=$root;label='AirClip'}
             @{path=$tools;label='workspace\.tools'}
         )){
             if(!$row.path){continue}
@@ -26,7 +26,7 @@ function Build-NekoClipRelease {
             $flags+="--remap-path-prefix=$($path.Replace('\','/'))=$($row.label)"
         }
         $env:CARGO_ENCODED_RUSTFLAGS=$flags -join [char]31
-        cargo build --manifest-path "$root/standalone/Cargo.toml" --target-dir $buildRoot --target $triple --locked --offline --release --bin nekoclip-desktop
+        cargo build --manifest-path "$root/standalone/Cargo.toml" --target-dir $buildRoot --target $triple --locked --offline --release --bin airclip-desktop
         Assert-NekoExit
     }finally{$env:CARGO_ENCODED_RUSTFLAGS=$oldFlags}
 }

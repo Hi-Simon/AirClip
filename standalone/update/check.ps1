@@ -10,14 +10,14 @@ $target=[IO.Path]::GetFullPath("$root/target")
 $lab=Join-Path $target ('upgrade-lab-'+[guid]::NewGuid().ToString('N'))
 $build=Join-Path $target 'update-fixtures'
 if ((Get-Item -LiteralPath $target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw '构建目录不能是链接。'}
-if (Get-Process -Name 'NekoClipDesktop','nekoclip-desktop' -ErrorAction SilentlyContinue){throw '请退出独立版后再运行跨进程检查。'}
+if (Get-Process -Name 'AirClip','airclip-desktop','NekoClipDesktop','nekoclip-desktop' -ErrorAction SilentlyContinue){throw '请退出独立版后再运行跨进程检查。'}
 $null=New-Item -ItemType Directory -Path $lab
 $issuer=[Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
 function Assert-UpdateFixture([bool]$Condition,[string]$Check){
     if (!$Condition) {throw "独立版更新检查未通过，$Check"}
 }
 function Start-UpdateFixture([string]$Mode){
-    $p=Start-Process -FilePath "$app/NekoClipDesktop.exe" -ArgumentList "--fixtures-$Mode" -PassThru -WindowStyle Hidden
+    $p=Start-Process -FilePath "$app/AirClip.exe" -ArgumentList "--fixtures-$Mode" -PassThru -WindowStyle Hidden
     if (!$p.WaitForExit(20000) -or $p.ExitCode -ne 0) {throw "更新测试进程失败 $Mode $($p.ExitCode)"}
     [int][IO.File]::ReadAllText("$case/state")
 }
@@ -36,13 +36,13 @@ function Test-UpdatedFixture([string]$Expectation,[string]$Dir) {
     foreach ($name in $private) {
         Assert-UpdateFixture ([IO.File]::ReadAllText("$user/$name") -ceq "synthetic-$name") '配对和设置必须逐字节保留'
     }
-    Assert-UpdateFixture (![IO.File]::Exists("$app/.nekoclip-update/ready.nku")) '应清除已处理的包'
-    Assert-UpdateFixture (![IO.File]::Exists("$app/.nekoclip-update/old-0")) '已完成事务不残留备份'
+    Assert-UpdateFixture (![IO.File]::Exists("$app/.airclip-update/ready.nku")) '应清除已处理的包'
+    Assert-UpdateFixture (![IO.File]::Exists("$app/.airclip-update/old-0")) '已完成事务不残留备份'
 }
 function New-UpdateFixture([string]$Id){
     $dir=Join-Path $lab $Id
     $null=New-Item -Path $dir -ItemType Directory
-    [IO.File]::WriteAllText("$dir/fixture.guard",'NekoClip-Update-Fixture')
+    [IO.File]::WriteAllText("$dir/fixture.guard",'AirClip-Update-Fixture')
     Copy-Item -LiteralPath $old -Destination "$dir/安装 目录" -Recurse
     Copy-Item -LiteralPath $sample.更新包 -Destination "$dir/fixture.nku"
     $null=New-Item -ItemType Directory -Path "$dir/user-data"
@@ -61,14 +61,14 @@ try {
     [IO.File]::WriteAllText($pub,[Convert]::ToBase64String([byte[]](@(4)+$point.X+$point.Y)))
     $toml=[IO.File]::ReadAllText("$standalone/Cargo.toml")
     $deps=([regex]::Matches($toml,'(?m)^(?:ring|flate2|sha2|base64) = "=[0-9.]+"')|ForEach-Object Value) -join [Environment]::NewLine
-    $names='NekoClipDesktop.exe','请先阅读.txt','LICENSE','licenses/LINKING-EXCEPTION.txt','NOTICE.txt','licenses/idevice.txt','licenses/dependencies.txt'
+    $names='AirClip.exe','请先阅读.txt','LICENSE','licenses/LINKING-EXCEPTION.txt','NOTICE.txt','licenses/idevice.txt','licenses/dependencies.txt'
     $private='wireless-pair.v1','settings-v3.dpapi','settings-v2.dpapi','cache.dummy'
     $old=Join-Path $lab '8.1.1'
     $new=Join-Path $lab '8.1.2'
     foreach($v in '8.1.1','8.1.2'){
         $manifest=@"
 [package]
-name = "nekoclip-update-fixture"
+name = "airclip-update-fixture"
 edition = "2024"
 version = "$v"
 [dependencies]
@@ -79,7 +79,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
         cargo build --offline --manifest-path "$crate/Cargo.toml" --target-dir $build --quiet
         Assert-NekoExit
         $null=New-Item -ItemType Directory -Path "$lab/$v/licenses" -Force
-        Copy-Item -LiteralPath "$build/debug/nekoclip-update-fixture.exe" -Destination "$lab/$v/NekoClipDesktop.exe"
+        Copy-Item -LiteralPath "$build/debug/airclip-update-fixture.exe" -Destination "$lab/$v/AirClip.exe"
         foreach($name in $names[1..6]){[IO.File]::WriteAllText("$lab/$v/$name","fixture-$v-$name")}
     }
     $sample=& "$PSScriptRoot/bundle.ps1" -Verified ([pscustomobject]@{独立版=$new;包="$lab/fixture.zip"}) -Version 8.1.2 -PublicFile $pub -Issuer $issuer
@@ -112,13 +112,13 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
     $app="$case/安装 目录"
     $user="$case/user-data"
     Assert-UpdateFixture ((Start-UpdateFixture 'auto') -eq 5) '篡改样本准备'
-    $file="$app/.nekoclip-update/ready.nku"
+    $file="$app/.airclip-update/ready.nku"
     $bad=[IO.File]::ReadAllBytes($file)
     $bad[-1]=$bad[-1] -bxor 1
     [IO.File]::WriteAllBytes($file,$bad)
     Assert-UpdateFixture ((Start-UpdateFixture 'launch') -eq 9) '启动时二次验签并拒绝替换'
     Assert-UpdateFixture (![IO.File]::Exists($file) -and ![IO.File]::Exists("$case/probe")) '隔离失败包'
-    $leftOver=@(Get-Process -Name 'apply','NekoClipDesktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -and $_.Path.StartsWith("$lab\",[StringComparison]::OrdinalIgnoreCase)})
+    $leftOver=@(Get-Process -Name 'apply','AirClip' -ErrorAction SilentlyContinue | Where-Object {$_.Path -and $_.Path.StartsWith("$lab\",[StringComparison]::OrdinalIgnoreCase)})
     Assert-UpdateFixture ($leftOver.Count -eq 0) '更新进程未退出'
     [pscustomobject]@{旧版='8.1.1';新版='8.1.2';离线模拟发布=$true;自动更新=$true;手动更新=$true;托盘重启=$true;映像推迟=$true;篡改拒绝=$true;启动回滚=$true;保留设置=$true;残留进程=0}
 } finally {

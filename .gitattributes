@@ -6,5 +6,5 @@
 *.inc text eol=lf
 *.png binary
 # 签名包使用的声明和验证公钥保留原始字节。
-licenses/DESKTOP_DEPENDENCIES.txt -text
+licenses/DESKTOP_DEPENDENCIES.txt -text whitespace=cr-at-eol
 standalone/update/publisher.pub -text

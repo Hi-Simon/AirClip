@@ -19,7 +19,7 @@ inline void schedule(HWND hwnd,const panel::State& s,bool first){
 inline UINT choose(HWND main,const panel::State& s){
     const auto menu=CreatePopupMenu();
     if(!menu)return 0;
-    const auto label=L"NekoClip  "+s.version+L"  ·  Windows x64";
+    const auto label=L"AirClip  "+s.version+L"  ·  Windows x64";
     AppendMenuW(menu,MF_GRAYED,0,label.c_str());
     AppendMenuW(menu,MF_GRAYED,0,s.updateText.c_str());
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
@@ -30,7 +30,7 @@ inline UINT choose(HWND main,const panel::State& s){
     }
     AppendMenuW(menu,MF_STRING|(s.autoUpdate()?MF_CHECKED:0),toggleAuto,L"自动检查并下载更新");
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-    AppendMenuW(menu,MF_GRAYED,0,L"GitHub · Hi-Simon/NekoClip · 正式版");
+    AppendMenuW(menu,MF_GRAYED,0,L"GitHub · Hi-Simon/AirClip · 正式版");
     AppendMenuW(menu,MF_GRAYED,0,L"每天检查一次，验签通过后下次启动安装");
     RECT r{};
     GetWindowRect(GetDlgItem(main,panel::upgrades),&r);

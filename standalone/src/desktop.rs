@@ -71,7 +71,7 @@ fn fail(s: &str) {
         MessageBoxW(
             std::ptr::null_mut(),
             wide(s).as_ptr(),
-            w!("NekoClip · 独立版"),
+            w!("AirClip · 独立版"),
             MB_OK | MB_ICONERROR,
         )
     };
@@ -367,7 +367,7 @@ fn worker(reap: bool) -> Check<()> {
         return Ok(());
     }
     let engine = thread::Builder::new()
-        .name("nekoclip-core".into())
+        .name("airclip-core".into())
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
             let result = std::panic::catch_unwind(run::serve);
@@ -464,7 +464,7 @@ pub fn desktop_main() {
     let mut args = std::env::args_os().skip(1);
     let arg = args.next();
     if !ordinary() || args.next().is_some() {
-        fail("请以普通 Windows 用户启动 NekoClipDesktop.exe。");
+        fail("请以普通 Windows 用户启动 AirClip.exe。");
         return;
     }
     let mode = match arg.as_deref().map(|s| s.to_str()) {

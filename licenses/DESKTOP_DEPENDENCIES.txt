@@ -1,4 +1,4 @@
-NekoClip 独立版及共享核心依赖声明 · Windows x64
+AirClip 独立版及共享核心依赖声明 · Windows x64
 来源为 Cargo.lock 对应的常规依赖树，含过程宏，未统计插件独立依赖。
 以下列出注册信息和许可文本，实际组合及再分发条件仍应单独复核。
 adler2 2.0.1 | 0BSD OR MIT OR Apache-2.0 | https://crates.io/crates/adler2/2.0.1 | LICENSE-0BSD [1]，LICENSE-APACHE [2]，LICENSE-MIT [3]

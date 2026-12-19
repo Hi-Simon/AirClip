@@ -128,7 +128,7 @@ HICON makeIcon(int d){
 void draw(Graphics& g,const State& s){
     g.Clear(Color(paper));
     logo(g,24,21,38);
-    text(g,L"NekoClip",{72,14,206,50},24,ink,true);
+    text(g,L"AirClip",{72,14,206,50},24,ink,true);
     RectF r{24,80,436,148};
     GraphicsPath p;roundPath(p,r,19);
     LinearGradientBrush b(r,Color(0xff132d54),Color(0xff135b73),17.0f);g.FillPath(&b,&p);

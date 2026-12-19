@@ -67,7 +67,7 @@ pub fn explain_skip(s: &crate::rich::Skipped) {
     }
     let mut last = LAST.lock().unwrap();
     let msg = json!({"call":"set_bar","seq":seq(),"visible":true,
-        "text":format!("NekoClip · {}",s.reason),"tone":"neutral",
+        "text":format!("AirClip · {}",s.reason),"tone":"neutral",
         "actions":[{"id":"pause","label":"暂停"},{"id":"note_format","label":"查看格式"}]});
     if emit(msg) {
         *last = Some((s.reason.to_owned(), "neutral", "note_format"));
@@ -98,9 +98,9 @@ fn show_format() {
         return;
     };
     let label = if at.elapsed() < Duration::from_secs(120) {
-        format!("NekoClip · 已跳过 {name}")
+        format!("AirClip · 已跳过 {name}")
     } else {
-        "NekoClip · 格式信息已过期，请重新复制".to_owned()
+        "AirClip · 格式信息已过期，请重新复制".to_owned()
     };
     let msg = json!({"call":"set_bar","seq":seq(),"visible":true,"tone":"neutral",
         "text":label,"actions":[{"id":"pause","label":"暂停"}]});
@@ -166,7 +166,7 @@ pub fn status(text: &str, tone: &'static str, action: &'static str) {
     };
     let mut v = json!({"call":"set_bar","seq":seq(),"visible":!text.is_empty()});
     if !text.is_empty() {
-        v["text"] = Value::String(format!("NekoClip · {text}"));
+        v["text"] = Value::String(format!("AirClip · {text}"));
         v["tone"] = Value::String(tone.to_string());
         if let Some((id, label)) = button {
             v["actions"] = json!([{"id":id,"label":label}])
@@ -191,11 +191,7 @@ pub(crate) fn connected() {
 }
 pub fn pair_waiting() {
     status(
-        if local().is_some() {
-            "在 iPhone 的「设置 → 开发者 → 配对的电脑」选择 NekoClip Desktop (Windows)"
-        } else {
-            "在 iPhone 设置 → 开发者 → 配对的电脑，选择 NekoClip (Windows)"
-        },
+        "在 iPhone 的「设置 → 开发者 → 配对的电脑」选择 AirClip (Windows)",
         "neutral",
         "cancel",
     );

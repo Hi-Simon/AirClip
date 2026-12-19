@@ -70,7 +70,7 @@ impl Dialog {
             let hwnd = CreateWindowExW(
                 WS_EX_APPWINDOW,
                 CLASS,
-                w!("NekoClip  ·  配对 iPhone"),
+                w!("AirClip  ·  配对 iPhone"),
                 WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
                 x,
                 y,

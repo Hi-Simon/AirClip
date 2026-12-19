@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
-const OLD: Version = Version([0, 9, 6]);
-const NEW: Version = Version([0, 9, 7]);
+const OLD: Version = Version([0, 9, 7]);
+const NEW: Version = Version([0, 9, 8]);
 
 struct Lab {
     base: PathBuf,
@@ -32,7 +32,7 @@ impl Lab {
     fn new() -> Self {
         fs::create_dir_all(scratch()).unwrap();
         let base = scratch().join(format!(
-            "NekoClip-更新 单测-{}-{}",
+            "AirClip-更新 单测-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -42,7 +42,7 @@ impl Lab {
         for (i, name) in FILES.iter().enumerate() {
             fs::write(app.join(name), format!("旧成员{i}")).unwrap();
         }
-        let data = base.join("NekoClip/Desktop/v1");
+        let data = base.join("AirClip/Desktop/v1");
         fs::create_dir_all(data.join("DeveloperImages")).unwrap();
         for name in [
             "wireless-pair.v1",
@@ -365,8 +365,8 @@ fn signed_release_matches_every_packaged_file() {
         .unwrap()
         .join("dist");
     let version = Version::current();
-    let built = dist.join(format!("NekoClip-{version}-Desktop-Auto"));
-    let bundle = dist.join(format!("NekoClip-{version}-Desktop-x64.nku"));
+    let built = dist.join(format!("AirClip-{version}-Desktop-Auto"));
+    let bundle = dist.join(format!("AirClip-{version}-Desktop-x64.nku"));
     let mut pkg = Package::verify(
         storage::locked(&bundle).unwrap(),
         &package::public_key().unwrap(),
@@ -380,4 +380,34 @@ fn signed_release_matches_every_packaged_file() {
             fs::read(built.join(name)).unwrap()
         );
     }
+}
+
+#[test]
+#[ignore = "仅显式联网。用临时安装目录下载公开更新并验签，不运行联网下载的程序"]
+fn published_update_matches_local_bundle() {
+    let lab = Lab::new();
+    let release = github::latest().expect("获取正式发布");
+    assert_eq!(release.version, Version::current());
+    let same = Root::at(&lab.root.base).unwrap();
+    assert_eq!(check(same, false, EPOCH.load(Ordering::Acquire)), Ok(None));
+    assert!(!lab.root.work.join(storage::BUNDLE).exists());
+    let key = package::public_key().unwrap();
+    lab.root
+        .stage(
+            Version([0, 0, 1]),
+            release.version,
+            &key,
+            |out| github::download(&release, out, || false),
+            || false,
+        )
+        .unwrap();
+    let expected = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("dist")
+        .join(format!("AirClip-{}-Desktop-x64.nku", release.version));
+    let downloaded = fs::read(lab.root.work.join(storage::BUNDLE)).unwrap();
+    assert!(downloaded == fs::read(expected).unwrap());
+    assert_eq!(lab.root.bundle(&key).unwrap().version, release.version);
+    lab.assert_content(false);
 }

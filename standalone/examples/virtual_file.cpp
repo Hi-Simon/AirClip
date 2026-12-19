@@ -141,7 +141,7 @@ int run() {
     file.dwFileAttributes=FILE_ATTRIBUTE_NORMAL;
     file.nFileSizeHigh=static_cast<DWORD>(kSize>>32);
     file.nFileSizeLow=static_cast<DWORD>(kSize);
-    wcscpy_s(file.cFileName,L"NekoClip-离线样本.bin");
+    wcscpy_s(file.cFileName,L"AirClip-离线样本.bin");
     GlobalUnlock(block);
     if(FAILED(info.put(object.Get(),&descriptor)))return 7;
     FORMATETC invalid=contents;
@@ -154,7 +154,7 @@ int run() {
     auto* received=static_cast<FILEGROUPDESCRIPTORW*>(GlobalLock(a.value.hGlobal));
     if(!received)return 11;
     const auto& f=received->fgd[0];
-    bool good=received->cItems==1 && wcscmp(f.cFileName,L"NekoClip-离线样本.bin")==0 &&
+    bool good=received->cItems==1 && wcscmp(f.cFileName,L"AirClip-离线样本.bin")==0 &&
         ((static_cast<ULONGLONG>(f.nFileSizeHigh)<<32)|f.nFileSizeLow)==kSize;
     GlobalUnlock(a.value.hGlobal);
     if(!good||src->generated!=0)return 12;

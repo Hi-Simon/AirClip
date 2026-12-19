@@ -19,20 +19,13 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-pub const NAME: &str = "NekoClip (Windows)";
+pub const NAME: &str = "AirClip (Windows)";
 // 与 idevice_pair 相同的设备类别提示，仅供系统配对界面识别，用户看到的名称明确标注 Windows。
 const DISPLAY_MODEL: &str = "Mac17,7";
 pub fn identity() -> (RpPairingFile, PairableHostInfo) {
-    let mut info = PairableHostInfo::generate(
-        if crate::ipc::local().is_some() {
-            "NekoClip Desktop (Windows)"
-        } else {
-            NAME
-        },
-        DISPLAY_MODEL,
-    );
+    let mut info = PairableHostInfo::generate(NAME, DISPLAY_MODEL);
     info.allows_pinless_pairing = false;
-    let id = format!("NekoClip-{:x}", Sha256::digest(info.alt_irk));
+    let id = format!("AirClip-{:x}", Sha256::digest(info.alt_irk));
     let key = RpPairingFile::generate(&id);
     (key, info)
 }
@@ -48,7 +41,7 @@ fn announcement(
     let mut s = ServiceInfo::new(
         PAIRABLE_HOST_SERVICE_TYPE,
         service_id,
-        &format!("nekoclip-{}.local.", &service_id[..8]),
+        &format!("airclip-{}.local.", &service_id[..8]),
         lan.addresses().as_slice(),
         port,
         &props[..],
@@ -105,7 +98,7 @@ async fn inbound(
                 evt=events.recv_async()=> match evt{
                     Ok(DaemonEvent::Announce(..)) if !published=>{
                         published=true;
-                        println!("NekoClip (Windows) 已发布，启用 IPv6 本地链路 {}，等待手机主动配对，最长 210 秒",if ipv6.is_some(){"是"}else{"否"});
+                        println!("AirClip (Windows) 已发布，启用 IPv6 本地链路 {}，等待手机主动配对，最长 210 秒",if ipv6.is_some(){"是"}else{"否"});
                     }
                     Ok(DaemonEvent::Respond(_)) if !answered=>{answered=true;println!("已响应配对服务的 mDNS 查询，等待手机连接");}
                     Ok(DaemonEvent::Error(_))|Ok(DaemonEvent::NameChange(_))|Err(_)=>return Err("局域网发布失败或发生名称冲突"),
@@ -227,7 +220,7 @@ mod tests {
                 .any(|(k, v)| k == "identifier" && v == &one.identifier)
         );
         assert!(!info.allows_pinless_pairing);
-        assert!(info.name.contains("Windows"));
+        assert_eq!(info.name, "AirClip (Windows)");
         assert_eq!(info.model, DISPLAY_MODEL);
     }
 }

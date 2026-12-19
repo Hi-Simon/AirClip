@@ -1,6 +1,6 @@
 #requires -Version 7.4
 # SPDX-License-Identifier: GPL-2.0-only
-# 运行实际安装器的免注册模式。仅操作新建的项目测试目录，不运行 NekoClip 本身。
+# 运行实际安装器的免注册模式。仅操作新建的项目测试目录，不运行 AirClip 本身。
 [CmdletBinding()]
 param()
 $ErrorActionPreference='Stop'
@@ -8,10 +8,10 @@ $ErrorActionPreference='Stop'
 $release=& "$PSScriptRoot/build.ps1" -VerifyOnly
 $base=[IO.Path]::GetFullPath((Join-Path $root 'target'))
 if(!(Test-Path -LiteralPath $base -PathType Container) -or ((Get-Item -LiteralPath $base -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw '隔离目录不可用'}
-$lab=[IO.Path]::GetFullPath((Join-Path $base ('setup-097-'+[guid]::NewGuid().ToString('N'))))
+$lab=[IO.Path]::GetFullPath((Join-Path $base ('setup-098-'+[guid]::NewGuid().ToString('N'))))
 $dest=[IO.Path]::GetFullPath((Join-Path $lab '中文 空格'))
-$reg='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\NekoClipDesktop'
-$link=Join-Path ([Environment]::GetFolderPath('Programs')) 'NekoClip 独立版.lnk'
+$reg='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AirClip'
+$link=Join-Path ([Environment]::GetFolderPath('Programs')) 'AirClip 独立版.lnk'
 function Assert-IsolatedDesktop {
     if((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $link)){throw '遇到本版安装记录或快捷方式，停止测试'}
 }
@@ -31,14 +31,14 @@ try{
     Assert-IsolatedDesktop
     $files=@(Get-ChildItem -LiteralPath $release.独立版 -Recurse -File)
     $items=@(Get-ChildItem -LiteralPath $dest -Recurse -File -Force)
-    if($items.Count -ne ($files.Count+2) -or !(Test-Path -LiteralPath "$dest/Uninstall.exe") -or !(Test-Path -LiteralPath "$dest/NekoClip.install")){throw '安装器清单不符'}
+    if($items.Count -ne ($files.Count+2) -or !(Test-Path -LiteralPath "$dest/Uninstall.exe") -or !(Test-Path -LiteralPath "$dest/AirClip.install")){throw '安装器清单不符'}
     foreach($file in $files){
         $name=[IO.Path]::GetRelativePath($release.独立版,$file.FullName)
         if((Get-FileHash -LiteralPath (Join-Path $dest $name)).Hash -cne (Get-FileHash -LiteralPath $file.FullName).Hash){throw "安装后摘要不一致 $name"}
     }
-    $upd=Join-Path $dest '.nekoclip-update'
+    $upd=Join-Path $dest '.airclip-update'
     $null=New-Item -Path $upd -ItemType Directory
-    [IO.File]::WriteAllText("$upd/owner.ini","[NekoClip]"+[Environment]::NewLine+'Update=Desktop-v1'+[Environment]::NewLine)
+    [IO.File]::WriteAllText("$upd/owner.ini","[AirClip]"+[Environment]::NewLine+'Update=Desktop-v1'+[Environment]::NewLine)
     foreach($name in 'apply.exe','download.part','ready.nku','failed.version','failed.nc-tmp','new-0','new-6'){
         [IO.File]::WriteAllText((Join-Path $upd $name),'模拟临时文件')
     }
@@ -57,7 +57,7 @@ try{
     Assert-IsolatedDesktop
     [pscustomobject]@{程序=$release.摘要;安装清单一致=$files.Count;中文空格路径=$true;拒绝非空目录=$true;拒绝无标记卸载=$true;保留外来文件=$true;注册及快捷方式=$false;启动同步=$false}
 }finally{
-    if((Test-Path -LiteralPath $lab) -and [IO.Path]::GetDirectoryName($lab) -ceq $base -and [IO.Path]::GetFileName($lab) -cmatch '^setup-097-[a-f0-9]{32}$'){
+    if((Test-Path -LiteralPath $lab) -and [IO.Path]::GetDirectoryName($lab) -ceq $base -and [IO.Path]::GetFileName($lab) -cmatch '^setup-098-[a-f0-9]{32}$'){
         $check=@(Get-Item -LiteralPath $lab -Force)+@(Get-ChildItem -LiteralPath $lab -Force -Recurse)
         if($check|Where-Object {($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($_.FullName -cne $lab -and !$_.FullName.StartsWith("$lab\",[StringComparison]::OrdinalIgnoreCase))}){throw '测试目录被替换，停止清理'}
         Remove-Item -LiteralPath $lab -Force -Recurse

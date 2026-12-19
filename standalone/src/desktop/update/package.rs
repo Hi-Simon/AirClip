@@ -11,7 +11,7 @@ use std::{
 };
 
 pub(super) const FILES: [&str; 7] = [
-    "NekoClipDesktop.exe",
+    "AirClip.exe",
     "请先阅读.txt",
     "LICENSE",
     "licenses/LINKING-EXCEPTION.txt",
@@ -20,7 +20,7 @@ pub(super) const FILES: [&str; 7] = [
     "licenses/dependencies.txt",
 ];
 pub(super) const MAX: u64 = 32 * 1024 * 1024;
-pub(super) const MAGIC: &[u8] = b"NekoClip/desktop/windows-x64/stable/1\n";
+pub(super) const MAGIC: &[u8] = b"AirClip/desktop/windows-x64/stable/1\n";
 pub(super) const HEADER: usize = MAGIC.len() + 12 + 4 + 32 + FILES.len() * 36;
 const START: u64 = HEADER as u64 + 64;
 

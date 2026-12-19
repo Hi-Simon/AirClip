@@ -9,29 +9,29 @@ CRCCheck force
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 !include "x64.nsh"
-!define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NekoClipDesktop"
-!define SHORTCUT "NekoClip 独立版.lnk"
-!define PRODUCT "NekoClip ${VERSION}"
+!define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AirClip"
+!define SHORTCUT "AirClip 独立版.lnk"
+!define PRODUCT "AirClip ${VERSION}"
 Name "${PRODUCT}"
 OutFile "${DEST}"
-InstallDir "$LOCALAPPDATA\Programs\NekoClip Desktop"
-BrandingText "NekoClip · ${VERSION} · Windows x64"
+InstallDir "$LOCALAPPDATA\Programs\AirClip"
+BrandingText "AirClip · ${VERSION} · Windows x64"
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "NekoClip"
+VIAddVersionKey "ProductName" "AirClip"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "FileDescription" "NekoClip 独立版安装程序"
+VIAddVersionKey "FileDescription" "AirClip 独立版安装程序"
 VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "NekoClip contributors. GPL-2.0-only"
+VIAddVersionKey "LegalCopyright" "AirClip contributors. GPL-2.0-only"
 Var portable
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "在 Windows 上安装 NekoClip"
-!define MUI_WELCOMEPAGE_TEXT "在同一可信网络的 iPhone 和 Windows 上复制文字、图片和文件。只安装独立版，无需 NekoDrop。$\r$\n$\r$\n请先停止旧版同步，确认临时映像已卸载。使用前需要在手机上开启开发者模式，并明确授权开发配对。安装完成后需要你自行打开程序。$\r$\n$\r$\n配对后自动匹配 iOS 和手机服务，缺少资源时需联网下载约 17 MiB。请确认有权使用相关资源。"
-!define MUI_FINISHPAGE_TEXT "从开始菜单打开「NekoClip 独立版」。选择可信网络，按提示与自己的手机配对。需要文件同步时再单独开启文件选项。$\r$\n$\r$\n每天自动检查 GitHub，验签后下次启动安装。可从右上角「更新」关闭。沿用同一 Windows 用户的配对和配置。登录启动需单独开启。"
+!define MUI_WELCOMEPAGE_TITLE "在 Windows 上安装 AirClip"
+!define MUI_WELCOMEPAGE_TEXT "在同一可信网络的 iPhone 和 Windows 上复制文字、图片和文件。只安装独立版，无需 NekoDrop。$\r$\n$\r$\n请先确认能在 iPhone 上开启开发者模式，并同意开发配对。配对权限大于剪贴板，请只连接自己的设备。安装后从开始菜单打开 AirClip。$\r$\n$\r$\n配对后自动匹配 iOS 和手机服务，缺少资源时需联网下载约 17 MiB。请确认有权使用相关资源。"
+!define MUI_FINISHPAGE_TEXT "从开始菜单打开「AirClip 独立版」。选择可信网络，按提示与自己的手机配对。需要文件同步时再单独开启文件选项。$\r$\n$\r$\n每天自动检查 GitHub，验签后下次启动安装。可从右上角「更新」关闭。沿用同一 Windows 用户的配对和配置。登录启动需单独开启。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "请先在 NekoClip 中关闭同步，等手机的临时映像卸载复核完毕，再退出程序。卸载仅移除本版程序、快捷方式和安装记录，保留配对及个人设置，仅清理指向此路径的登录项。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "请先在 AirClip 中关闭同步，等手机的临时映像卸载复核完毕，再退出程序。卸载仅移除本版程序、快捷方式和安装记录，保留配对及个人设置，仅清理指向此路径的登录项。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -51,15 +51,21 @@ Function .onInit
     StrCpy $portable 1
     Return
   ${EndIf}
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NekoClipDesktop" "InstallLocation"
+  ${If} $0 != ""
+    IfFileExists "$0\NekoClipDesktop.exe" 0 +3
+    MessageBox MB_OK|MB_ICONSTOP "检测到 NekoClip 独立版。请先关闭同步，等临时映像卸载完成，从托盘退出并在 Windows 已安装的应用中卸载 NekoClip，然后重新运行本安装包。旧版卸载程序会保留配对和配置。" /SD IDOK
+    Abort
+  ${EndIf}
   ReadRegStr $0 HKCU "${UNKEY}" "InstallLocation"
   ${If} $0 != ""
-    MessageBox MB_OK|MB_ICONSTOP "已安装 NekoClip 独立版。请从主窗口右上角「更新」检查新版。修复安装时请先正常卸载，配对和设置会保留。" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "已安装 AirClip 独立版。请从主窗口右上角「更新」检查新版。修复安装时请先正常卸载，配对和设置会保留。" /SD IDOK
     Abort
   ${EndIf}
 FunctionEnd
 
 ; 始终使用一份全新目录，避免把未知文件当作本版程序覆盖。
-Section "NekoClip"
+Section "AirClip"
   StrLen $0 $INSTDIR
   ${If} $0 < 4
   ${OrIf} $0 > 185
@@ -95,7 +101,7 @@ create:
   SetOverwrite off
   ClearErrors
   SetOutPath "$INSTDIR"
-  File "${SRC}\NekoClipDesktop.exe"
+  File "${SRC}\AirClip.exe"
   File "${SRC}\请先阅读.txt"
   File "${SRC}\LICENSE"
   File "${SRC}\NOTICE.txt"
@@ -104,14 +110,14 @@ create:
   File "${SRC}\licenses\idevice.txt"
   File "${SRC}\licenses\dependencies.txt"
   SetOutPath "$INSTDIR"
-  WriteINIStr "$INSTDIR\NekoClip.install" "NekoClip" "Package" "Desktop-stable-1"
+  WriteINIStr "$INSTDIR\AirClip.install" "AirClip" "Package" "Desktop-stable-1"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   IfErrors failed
   ${If} $portable == 0
-    CreateShortCut "$SMPROGRAMS\${SHORTCUT}" "$INSTDIR\NekoClipDesktop.exe"
-    WriteRegStr HKCU "${UNKEY}" "DisplayName" "NekoClip 独立版"
+    CreateShortCut "$SMPROGRAMS\${SHORTCUT}" "$INSTDIR\AirClip.exe"
+    WriteRegStr HKCU "${UNKEY}" "DisplayName" "AirClip 独立版"
     WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
-    WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\NekoClipDesktop.exe"
+    WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\AirClip.exe"
     WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegDWORD HKCU "${UNKEY}" "EstimatedSize" ${SIZEKB}
@@ -130,7 +136,7 @@ SectionEnd
 Function un.onInit
   SetShellVarContext current
   SetRegView 64
-  ReadINIStr $0 "$INSTDIR\NekoClip.install" "NekoClip" "Package"
+  ReadINIStr $0 "$INSTDIR\AirClip.install" "AirClip" "Package"
   StrCmp $0 "Desktop-stable-1" ok_dir
   MessageBox MB_OK|MB_ICONSTOP "当前目录没有匹配的安装记录，已停止。" /SD IDOK
   SetErrorLevel 14
@@ -149,17 +155,17 @@ ok_dir:
   !macroend
   !insertmacro Guard "$INSTDIR"
   !insertmacro Guard "$INSTDIR\licenses"
-  !insertmacro Guard "$INSTDIR\.nekoclip-update"
+  !insertmacro Guard "$INSTDIR\.airclip-update"
 FunctionEnd
 Section "Uninstall"
   ClearErrors
-  Delete "$INSTDIR\NekoClipDesktop.exe"
-  IfFileExists "$INSTDIR\NekoClipDesktop.exe" blocked
+  Delete "$INSTDIR\AirClip.exe"
+  IfFileExists "$INSTDIR\AirClip.exe" blocked
   ; 只有路径及参数完全匹配才撤销，避免旧版误删另一路径的登录授权。
-  ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "NekoClipDesktop"
-  ${If} $1 == '"$INSTDIR\NekoClipDesktop.exe" --tray'
+  ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AirClip"
+  ${If} $1 == '"$INSTDIR\AirClip.exe" --tray'
     ClearErrors
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "NekoClipDesktop"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AirClip"
     IfErrors blocked
   ${EndIf}
   ClearErrors
@@ -176,20 +182,20 @@ Section "Uninstall"
     DeleteRegKey HKCU "${UNKEY}"
   ${EndIf}
   ; 只删除升级器的固定临时文件。保留恢复失败的 old-* 与未知用户文件。
-  ReadINIStr $2 "$INSTDIR\.nekoclip-update\owner.ini" "NekoClip" "Update"
+  ReadINIStr $2 "$INSTDIR\.airclip-update\owner.ini" "AirClip" "Update"
   StrCmp $2 "Desktop-v1" 0 skip_update_files
-  Delete "$INSTDIR\.nekoclip-update\ready.nku"
-  Delete "$INSTDIR\.nekoclip-update\download.part"
-  Delete "$INSTDIR\.nekoclip-update\apply.exe"
-  Delete "$INSTDIR\.nekoclip-update\failed.version"
-  Delete "$INSTDIR\.nekoclip-update\failed.nc-tmp"
+  Delete "$INSTDIR\.airclip-update\ready.nku"
+  Delete "$INSTDIR\.airclip-update\download.part"
+  Delete "$INSTDIR\.airclip-update\apply.exe"
+  Delete "$INSTDIR\.airclip-update\failed.version"
+  Delete "$INSTDIR\.airclip-update\failed.nc-tmp"
   ${For} $1 0 6
-    Delete "$INSTDIR\.nekoclip-update\new-$1"
+    Delete "$INSTDIR\.airclip-update\new-$1"
   ${Next}
-  Delete "$INSTDIR\.nekoclip-update\owner.ini"
-  RMDir "$INSTDIR\.nekoclip-update"
+  Delete "$INSTDIR\.airclip-update\owner.ini"
+  RMDir "$INSTDIR\.airclip-update"
 skip_update_files:
-  Delete "$INSTDIR\NekoClip.install"
+  Delete "$INSTDIR\AirClip.install"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR\licenses"
   RMDir "$INSTDIR"

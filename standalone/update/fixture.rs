@@ -23,7 +23,7 @@ fn lab() -> PathBuf {
         .unwrap();
     assert_eq!(
         fs::read(base.join("fixture.guard")).unwrap(),
-        b"NekoClip-Update-Fixture"
+        b"AirClip-Update-Fixture"
     );
     base.to_owned()
 }
@@ -37,12 +37,12 @@ mod images {
                 let dir = crate::lab();
                 std::fs::write(dir.join("checked"), b"checked").unwrap();
                 match (host, path) {
-                    ("github.com", "/Hi-Simon/NekoClip/releases/latest") => {
+                    ("github.com", "/Hi-Simon/AirClip/releases/latest") => {
                         Ok(Self(302, Default::default()))
                     }
                     (
                         "github.com",
-                        "/Hi-Simon/NekoClip/releases/download/v8.1.2/NekoClip-8.1.2-Desktop-x64.nku",
+                        "/Hi-Simon/AirClip/releases/download/v8.1.2/AirClip-8.1.2-Desktop-x64.nku",
                     ) => Ok(Self(
                         200,
                         Cursor::new(std::fs::read(dir.join("fixture.nku")).map_err(|_| ())?).into(),
@@ -51,7 +51,7 @@ mod images {
                 }
             }
             pub fn location(&self) -> Result<String, ()> {
-                Ok("https://github.com/Hi-Simon/NekoClip/releases/tag/v8.1.2".to_owned())
+                Ok("https://github.com/Hi-Simon/AirClip/releases/tag/v8.1.2".to_owned())
             }
             pub fn status(&self) -> Result<Option<u32>, ()> {
                 Ok(Some(self.0))

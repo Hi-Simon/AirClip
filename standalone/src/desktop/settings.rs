@@ -250,7 +250,7 @@ pub(super) fn validate(path: &Path, create: bool) -> Check<()> {
 pub(super) fn location() -> Check<PathBuf> {
     let mut ptr = std::ptr::null_mut();
     // SAFETY: SHGetKnownFolderPath 在成功时返回以 NUL 结尾的 COM 分配字符串。
-    let mut path = unsafe {
+    let path = unsafe {
         if SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut ptr) < 0
             || ptr.is_null()
         {
@@ -270,14 +270,51 @@ pub(super) fn location() -> Check<PathBuf> {
     if !path.is_absolute() {
         return Err(FAIL);
     }
-    path.push(r"NekoClip\Desktop\v1");
-    validate(&path, false)?;
-    Ok(path)
+    data_directory(&path)
+}
+
+// 旧版桌面数据原地复用，避免复制配对密钥或丢失待卸载回执。全新用户只创建 AirClip 目录。
+fn data_directory(base: &Path) -> Check<PathBuf> {
+    let current = base.join(r"AirClip\Desktop\v1");
+    let legacy = base.join(r"NekoClip\Desktop\v1");
+    for path in [&current, &legacy] {
+        validate(path, false)?;
+        match fs::symlink_metadata(path) {
+            Ok(_) => return Ok(path.clone()),
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            _ => return Err(FAIL),
+        }
+    }
+    Ok(current)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rename_keeps_an_existing_profile_and_never_copies_pairing_material() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("profile-test-{}", std::process::id()));
+        fs::create_dir_all(base.parent().unwrap()).unwrap();
+        fs::create_dir(&base).unwrap();
+        let current = base.join(r"AirClip\Desktop\v1");
+        let legacy = base.join(r"NekoClip\Desktop\v1");
+        assert_eq!(data_directory(&base).unwrap(), current);
+        assert!(!current.exists());
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("wireless-pair.v1"), b"synthetic").unwrap();
+        assert_eq!(data_directory(&base).unwrap(), legacy);
+        assert!(!current.exists());
+        fs::create_dir_all(&current).unwrap();
+        assert_eq!(data_directory(&base).unwrap(), current);
+        assert!(!current.join("wireless-pair.v1").exists());
+        fs::remove_dir(&current).unwrap();
+        fs::write(&current, b"invalid").unwrap();
+        assert!(data_directory(&base).is_err());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn preferences_are_strict_and_separate_from_pairing() {
         let mut p = Settings::default();

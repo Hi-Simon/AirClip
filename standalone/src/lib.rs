@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! NekoClip 两个入口唯一的业务库。只有入口能确定运行环境，插件清单和 IPC 均不能切换模式。
+//! AirClip 两个入口唯一的业务库。只有入口能确定运行环境，插件清单和 IPC 均不能切换模式。
 use std::{path::PathBuf, sync::OnceLock};
 type Check<T> = std::result::Result<T, &'static str>;
 static DATA: OnceLock<PathBuf> = OnceLock::new();

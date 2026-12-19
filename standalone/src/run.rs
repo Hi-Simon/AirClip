@@ -384,7 +384,7 @@ fn issue(code: Fault) -> &'static str {
         Fault::TicketRejected => "Apple 未批准本次映像签名，请检查系统与映像兼容性",
         Fault::ExistingImage => "检测到已有的开发者映像，未改动。请先结束其他调试会话",
         Fault::NeedsAssets => "无法读写开发资源，请检查本机缓存目录和可用空间",
-        Fault::InUse => "已有会话，请先停止其他 NekoClip 实例",
+        Fault::InUse => "已有会话，请先停止其他 AirClip 实例",
         Fault::WirelessBinding if ipc::local().is_some() => "当前网络不可用，等待网络恢复",
         Fault::WirelessBinding => "当前网络不可用，等待 NekoDrop 更新网络",
         Fault::Trust | Fault::WrongPhone => "无法核对手机身份。请检查配对，记录未被覆盖",

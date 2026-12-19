@@ -1,6 +1,6 @@
 [package]
 name = "nekoclip-standalone"
-version = "0.9.7"
+version = "0.9.8"
 edition = "2024"
 license = "GPL-2.0-only"
 publish = false
@@ -11,7 +11,7 @@ path = "src/lib.rs"
 doctest = false
 
 [[bin]]
-name = "nekoclip-desktop"
+name = "airclip-desktop"
 path = "src/desktop_main.rs"
 test = false
 bench = false
