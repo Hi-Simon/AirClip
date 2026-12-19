@@ -10,14 +10,18 @@ fn clean(state: State, mounted: bool, service: bool) -> bool {
 async fn verified_release(
     record: Receipt,
     live: Option<Receipt>,
+    selected: Option<Scope>,
     allowed: &impl Fn() -> bool,
 ) -> Result<()> {
     let check = || if allowed() { Ok(()) } else { Err(PENDING) };
     check()?;
-    let scope = Scope::local(record.interface, None)?;
-    // 长期会话仅在本次挂载的回执、原接口、设备与网络绑定全部一致时允许正常结束。
-    let own = record.owned_by(live, scope.digest);
-    let removable = record.may_remove(scope)? || own;
+    let scope = match selected {
+        Some(s) => s,
+        None => Scope::local(record.interface, None)?,
+    };
+    // 旧回执继续限定原接口。新版仅在用户已批准的网络上，核对同一配对和同一已加载映像。
+    let rights = || record.release_rights(scope, live, selected.is_some());
+    let removable = rights()?;
     // 开始清理时手机可能正在锁屏。短暂等待用户解锁，不重复提交卸载命令。
     let mut attempts = 0;
     let mut phone = loop {
@@ -39,14 +43,18 @@ async fn verified_release(
         State::TrialVersion => {
             scope.current()?;
             record.validate()?;
-            if !removable || !(record.may_remove(scope)? || own) {
+            if !removable || !rights()? {
                 return Err(PENDING);
             }
             check()?;
             scope.record()?;
             phone
                 .remove_owned(record.personal, || {
-                    if !allowed() || record.validate().is_err() || scope.record().is_err() {
+                    if !allowed()
+                        || rights() != Ok(true)
+                        || record.validate().is_err()
+                        || scope.record().is_err()
+                    {
                         return Err("已撤销映像清理许可");
                     }
                     Ok(())
@@ -58,8 +66,11 @@ async fn verified_release(
         State::Absent => (),
     }
     phone.close().await;
-    for _ in 0..4 {
-        sleep(Duration::from_millis(950)).await;
+    for round in 0..4 {
+        // 第一轮无需再等固定的一秒，确认期间仍使用全新受信任连接。
+        if round > 0 {
+            sleep(Duration::from_millis(900)).await;
+        }
         check()?;
         let mut check = endpoint::open(scope).await?;
         let done = clean(
@@ -81,6 +92,23 @@ async fn verified_release(
     }
     Err(PENDING)
 }
+async fn while_allowed(
+    allowed: impl Fn() -> bool,
+    operation: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    // 只在处理回执的短窗口内复查。中途退出时保留原回执，下一次由独立连接核实。
+    if !allowed() {
+        return Err(PENDING);
+    }
+    tokio::select! {
+        biased;
+        _=async {loop {
+            sleep(Duration::from_millis(500)).await;
+            if !allowed(){break;}
+        }}=>Err(PENDING),
+        result=timeout(Duration::from_secs(68),operation)=>result.unwrap_or(Err(PENDING)).map_err(|_|PENDING),
+    }
+}
 pub fn cleanup() -> Result<()> {
     finish(None)
 }
@@ -88,24 +116,39 @@ pub fn finish(live: Option<Receipt>) -> Result<()> {
     finish_when(live, || true)
 }
 pub fn finish_when(live: Option<Receipt>, allowed: impl Fn() -> bool) -> Result<()> {
+    finish_on(live, None, allowed)
+}
+pub(crate) fn finish_on(
+    live: Option<Receipt>,
+    selected: Option<Scope>,
+    allowed: impl Fn() -> bool,
+) -> Result<()> {
     let record = Receipt::read()?;
     if live.is_some_and(|v| v != record) {
         return Err(PENDING);
     }
     // 独立运行时使上次同步时的通知订阅、连接和缓冲区先被释放。
     crate::abi::runtime()?.block_on(async {
-        timeout(
-            Duration::from_secs(68),
-            verified_release(record, live, &allowed),
-        )
-        .await
-        .map_err(|_| PENDING)?
-        .map_err(|_| PENDING)
+        while_allowed(&allowed, verified_release(record, live, selected, &allowed)).await
     })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn recovery_keeps_receipt_when_approval_changes() {
+        let t = tokio::time::Instant::now();
+        let long = async {
+            sleep(Duration::from_secs(30)).await;
+            Ok(())
+        };
+        assert_eq!(
+            while_allowed(|| t.elapsed() < Duration::from_millis(700), long).await,
+            Err(PENDING)
+        );
+        assert_eq!(t.elapsed(), Duration::from_secs(1));
+        assert_eq!(while_allowed(|| true, async { Ok(()) }).await, Ok(()));
+    }
     #[test]
     fn full_recovery_means_absent_unmounted_and_service_gone() {
         for state in [State::Absent, State::TrialVersion, State::OtherVersion] {

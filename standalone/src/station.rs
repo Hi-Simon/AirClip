@@ -47,6 +47,12 @@ pub fn has_files(_: usize, _: u32) -> bool {
 pub fn has_picture(hwnd: usize, expected: u32) -> bool {
     candidate(hwnd, expected) && PC.with_borrow(|p| p.image.is_some())
 }
+pub fn picture_type(hwnd: usize, expected: u32) -> Option<crate::media::Format> {
+    has_picture(hwnd, expected).then_some(crate::media::Format::Png)
+}
+pub fn capture_original(_: usize, _: u32, _: crate::media::Format) -> Option<crate::pixels::Bytes> {
+    None
+}
 pub fn capture_picture(hwnd: usize, expected: u32) -> Option<crate::pixels::Bytes> {
     if !has_picture(hwnd, expected) {
         return None;
@@ -151,6 +157,10 @@ async fn render_sample(id: usize) -> Option<crate::pixels::Bytes> {
     Some(value)
 }
 async fn paste() -> bool {
+    // Windows 接管已成功渲染的表示。后续应用取同一格式不再发 WM_RENDERFORMAT。
+    if PC.with_borrow(|p| p.own && p.blocked && p.image.is_some()) {
+        return true;
+    }
     let Some(dib) = render_sample(17).await else {
         return false;
     };
@@ -650,6 +660,9 @@ fn duplex() {
                 mobile.copy(&to_pc, false);
                 wait_until(|| PC.with_borrow(|p| p.body == to_pc && p.blocked)).await;
                 pc_us.push(start.elapsed().as_micros());
+                let before=version();
+                for _ in 0..3 { PC.with_borrow(|p|assert_eq!(p.body,to_pc)); }
+                assert_eq!(version(),before);
                 gate::copy_event(); // 延迟到达的回写通知不应引发反向提交。
                 sleep(Duration::from_millis(3)).await;
                 assert_eq!(mobile.state.borrow().writes, i);
@@ -665,6 +678,7 @@ fn duplex() {
                 sample(&to_phone, false);
                 wait_until(|| mobile.state.borrow().body == to_phone).await;
                 phone_us.push(start.elapsed().as_micros());
+                for _ in 0..3 { assert_eq!(mobile.state.borrow().body,to_phone); }
                 assert_eq!(mobile.state.borrow().writes, i + 1);
                 PC.with_borrow(|p| assert_eq!((p.reads, p.writes), (i + 1, i + 1)));
             }
@@ -757,6 +771,10 @@ fn duplex() {
                 wait_until(|| PC.with_borrow(|p| p.image.as_ref() == Some(&sent) && p.blocked))
                     .await;
                 picture_pc.push(start.elapsed().as_micros());
+                let old_version=version();
+                for _ in 0..3 {assert!(paste().await);}
+                assert_eq!(old_version,version());
+                assert_eq!(mobile.state.borrow().downloads,3+i);
                 gate::copy_event();
                 sleep(Duration::from_millis(15)).await;
                 assert_eq!(mobile.state.borrow().writes, rounds + i);
@@ -769,6 +787,7 @@ fn duplex() {
                 picture_phone.push(start.elapsed().as_micros());
                 let png = mobile.state.borrow().image.clone().unwrap();
                 assert_eq!(crate::pixels::decode(&png, false).unwrap(), next);
+                for _ in 0..3 {assert_eq!(mobile.state.borrow().image.as_ref(),Some(&png));}
                 mobile.event.notify_one();
                 sleep(Duration::from_millis(12)).await;
                 assert_eq!(mobile.state.borrow().downloads, 3 + i);

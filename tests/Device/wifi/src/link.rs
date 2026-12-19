@@ -46,6 +46,7 @@ async fn open(lan: Lan, addr: SocketAddr) -> Check<TcpStream> {
     if stream.local_addr().map_err(|_| "无法核对出站接口")?.ip() != local.ip() {
         return Err("无线连接接口改变");
     }
+    let _ = stream.set_nodelay(true);
     Ok(stream)
 }
 fn tunnel_address(raw: &str) -> Check<IpAddr> {

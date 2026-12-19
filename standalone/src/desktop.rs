@@ -3,6 +3,7 @@
 //! 两种入口都由 run::serve 建立会话并驱动同一个剪贴板引擎。
 mod files;
 mod settings;
+mod update;
 
 use crate::{
     Check, DATA, GetTokenInformation,
@@ -25,18 +26,38 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBo
 use windows_sys::w;
 
 #[repr(C)]
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct Route {
     index: u32,
     kind: u32,
     profile: [u8; 16],
     epoch: u64,
+    label: [u16; 48],
 }
-const _: () = assert!(size_of::<Route>() == 32);
+impl Default for Route {
+    fn default() -> Self {
+        Self {
+            index: 0,
+            kind: 0,
+            profile: [0; 16],
+            epoch: 0,
+            label: [0; 48],
+        }
+    }
+}
+const _: () = assert!(size_of::<Route>() == 128 && std::mem::offset_of!(Route, label) == 32);
 
 type Action = extern "C" fn(u32, *const Route) -> u32;
+type Software = extern "C" fn(u32, *mut u16, u32) -> u32;
+type Known = extern "C" fn(u32, *mut u16, u32) -> u32;
 unsafe extern "C" {
-    fn nc_window(command: Action, version: *const u16) -> i32;
+    fn nc_window(
+        command: Action,
+        version: *const u16,
+        known: Known,
+        quiet: u32,
+        software: Software,
+    ) -> i32;
     fn nc_route_epoch() -> u64;
     fn nc_status(text: *const u16, tone: u32);
     fn nc_done(pending: u32);
@@ -59,6 +80,10 @@ fn status(text: &str, tone: &'static str, _action: &'static str) {
     let severity = match tone {
         "ok" => 1,
         "warn" => 2,
+        "item" => 3,
+        "locked" => 4,
+        "upload" => 5,
+        "verifying" => 6,
         _ => 0,
     };
     // SAFETY: nc_status 同步复制字符串，窗口只接收无正文的状态更新。
@@ -78,6 +103,9 @@ const TRUST: u32 = 9;
 const QUIT: u32 = 10;
 const SNAPSHOT: u32 = 11;
 const IDLE: u32 = 12;
+const FORGET_ALL: u32 = 13;
+const FORGET_BASE: u32 = 0x100;
+const FORGET_END: u32 = FORGET_BASE + settings::MAX_NETWORKS as u32 - 1;
 const ERROR: u32 = 0x8000;
 const ON: u32 = 1;
 const FILES: u32 = 2;
@@ -127,14 +155,14 @@ impl Current {
             epoch: route.epoch,
         })
     }
-    fn trusted(self, prefs: Settings) -> bool {
-        self.epoch != 0 && self.hash != [0; 32] && self.hash == prefs.trusted
+    fn trusted(self, prefs: &Settings) -> bool {
+        self.epoch != 0 && prefs.allows(&self.hash)
     }
 }
 #[derive(Default)]
 struct Window {
     prefs: Settings,
-    paused: bool,
+    label: String,
     route: Current,
 }
 fn paired() -> bool {
@@ -142,20 +170,20 @@ fn paired() -> bool {
 }
 impl Window {
     fn flags(&self) -> u32 {
-        let mut flags = 0;
+        let mut flags = (self.prefs.networks.len() as u32) << 16;
         if self.prefs.enabled {
             flags |= ON
         }
         if self.prefs.files {
             flags |= FILES
         }
-        if self.paused {
+        if self.prefs.paused {
             flags |= PAUSED
         }
         if self.route.epoch != 0 {
             flags |= ONLINE
         }
-        if self.route.trusted(self.prefs) {
+        if self.route.trusted(&self.prefs) {
             flags |= TRUSTED
         }
         if paired() {
@@ -167,22 +195,39 @@ impl Window {
         flags
     }
     fn options(&self, action: u32) -> Check<Settings> {
-        let mut next = self.prefs;
+        let mut next = self.prefs.clone();
         match action {
             ENABLE | TRUST => {
                 if self.route.epoch == 0 || self.route.hash == [0; 32] {
                     return Err("请先连接可用的家庭局域网");
                 }
                 if action == ENABLE {
-                    next.enabled = true
+                    next.enabled = true;
+                    next.paused = false;
                 }
-                next.trusted = self.route.hash;
+                next.trust(self.route.hash, &self.label)?;
             }
-            DISABLE => next.enabled = false,
+            DISABLE => {
+                next.enabled = false;
+                next.paused = false;
+            }
+            PAUSE | RESUME if next.enabled => next.paused = action == PAUSE,
+            FORGET_ALL => next.networks.clear(),
+            FORGET_BASE..=FORGET_END => {
+                let index = (action - FORGET_BASE) as usize;
+                if index >= next.networks.len() {
+                    return Err("未找到该网络，请重新打开列表");
+                }
+                next.networks.remove(index);
+            }
             FILES_ON if next.enabled => next.files = true,
             FILES_OFF => next.files = false,
-            RETRY | RESUME | PAUSE | NETWORK | INIT => (),
+            RETRY | NETWORK | INIT => (),
             _ => return Err("操作不可用"),
+        }
+        if next.networks.is_empty() {
+            next.enabled = false;
+            next.paused = false;
         }
         Ok(next)
     }
@@ -192,9 +237,16 @@ impl Window {
             self.prefs = Settings::load(data)?;
             // 上次没有完成配对时，下次启动不自动向局域网广播新的配对入口。
             if !paired() {
-                self.prefs.enabled = false
+                self.prefs.enabled = false;
+                self.prefs.paused = false;
             }
         }
+        let size = route
+            .label
+            .iter()
+            .position(|x| *x == 0)
+            .unwrap_or(route.label.len());
+        self.label = String::from_utf16(&route.label[..size]).unwrap_or_default();
         self.apply_resolved(action, Current::resolve(route).unwrap_or_default())
     }
     fn apply_resolved(&mut self, action: u32, current: Current) -> Check<()> {
@@ -203,36 +255,33 @@ impl Window {
             ipc::invalidate_status();
         }
         self.route = current;
-        let mut result = self.options(action);
-        if let Ok(next) = result
-            && next != self.prefs
-        {
-            // 停用时先取消已经开始的工作，不等待文件系统。
-            if !next.enabled {
+        let result = self.options(action).and_then(|next| {
+            if next == self.prefs {
+                return Ok(());
+            }
+            // 撤回权限先于落盘生效，即使存储阻塞，也不能继续使用旧会话。
+            if !next.enabled || !self.route.trusted(&next) {
                 gate::apply(Command::Config(false));
+            } else if next.paused || (!next.files && self.prefs.files) {
+                gate::apply(Command::Pause(true));
             }
             if let Err(e) = next.save(data) {
                 self.prefs.enabled = false;
-                self.paused = false;
-                result = Err(e)
-            } else {
-                self.prefs = next;
+                self.prefs.paused = false;
+                return Err(e);
             }
-        }
-        if matches!(action, DISABLE | ENABLE | RESUME) {
-            self.paused = false
-        }
-        if action == PAUSE && self.prefs.enabled {
-            self.paused = true
-        }
-        let trusted = self.route.trusted(self.prefs);
+            self.prefs = next;
+            Ok(())
+        });
+        let trusted = self.route.trusted(&self.prefs);
         let epoch = if trusted { self.route.epoch } else { 0 };
-        gate::commit(|p| {
+        let enroll = result.is_ok() && trusted && matches!(action, ENABLE | RETRY) && !paired();
+        gate::configure(enroll, |p| {
             let old = *p;
             let previous = EPOCH.swap(epoch, Ordering::AcqRel);
             p.configured = true;
             p.enabled = self.prefs.enabled;
-            p.paused = self.paused && self.prefs.enabled;
+            p.paused = self.prefs.paused && self.prefs.enabled;
             p.files = self.prefs.files && self.prefs.enabled;
             p.network = if trusted {
                 self.route.network
@@ -245,11 +294,37 @@ impl Window {
             p.generation = p.generation.wrapping_add(1);
             true
         });
-        result.map(|_| ())
+        result
     }
 }
 
 static UI: Mutex<Option<Window>> = Mutex::new(None);
+// 仅在本机打开管理菜单时提供显示名。网络 ID、配对身份和正文不经此接口。
+extern "C" fn known(index: u32, buffer: *mut u16, capacity: u32) -> u32 {
+    if buffer.is_null() || capacity < 49 {
+        return 0;
+    }
+    let Ok(guard) = UI.lock() else {
+        return 0;
+    };
+    let Some(ui) = guard.as_ref() else {
+        return 0;
+    };
+    let Some(item) = ui.prefs.networks.get(index as usize) else {
+        return 0;
+    };
+    let mut label = [0u16; 49];
+    for (dst, ch) in label[..48].iter_mut().zip(item.label.encode_utf16()) {
+        *dst = ch;
+    }
+    // SAFETY: nc_window 只在主线程传入足够长、可写的栈上缓冲区。
+    unsafe { std::ptr::copy_nonoverlapping(label.as_ptr(), buffer, label.len()) };
+    if ui.route.epoch != 0 && item.key == ui.route.hash {
+        2
+    } else {
+        1
+    }
+}
 static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 fn start() -> Check<()> {
     // 在 C++ 已取得单实例句柄之后才装载设置和创建共享引擎。
@@ -288,7 +363,7 @@ fn worker(reap: bool) -> Check<()> {
         unsafe { nc_done(u32::from(pending)) }
         return Ok(());
     }
-    if !permitted() || (!plan.enabled && !pending) {
+    if !permitted() || ((!plan.enabled || plan.paused) && !pending) {
         return Ok(());
     }
     let engine = thread::Builder::new()
@@ -368,21 +443,65 @@ fn ordinary() -> bool {
         }
     })
 }
+// 可与日常实例并行测量同一发行版的托盘与会话通知。该入口没有 DATA、IPC、授权或同步工作线程。
+extern "C" fn tray_check(action: u32, route: *const Route) -> u32 {
+    if action == QUIT {
+        // SAFETY: 本进程没有工作线程，只给自己的诊断窗口投递完成事件。
+        unsafe { nc_done(0) };
+        return 0;
+    }
+    if !matches!(action, INIT | NETWORK | SNAPSHOT) {
+        return ERROR;
+    }
+    // SAFETY: 与 invoke 相同，只在同步消息调用中读取。
+    let current = unsafe { route.as_ref() }
+        .copied()
+        .and_then(Current::resolve);
+    if current.is_some() { ONLINE } else { 0 }
+}
 pub fn desktop_main() {
     std::panic::set_hook(Box::new(|_| {}));
-    if std::env::args_os().len() != 1 || !ordinary() {
-        fail("请使用普通 Windows 用户直接启动 NekoClipDesktop.exe，无需管理员权限或启动参数。");
+    let mut args = std::env::args_os().skip(1);
+    let arg = args.next();
+    if !ordinary() || args.next().is_some() {
+        fail("请以普通 Windows 用户启动 NekoClipDesktop.exe。");
         return;
     }
+    let mode = match arg.as_deref().map(|s| s.to_str()) {
+        None => 0,
+        Some(Some("--tray")) => 1,
+        Some(Some("--check-tray")) => 2,
+        Some(Some("--update-probe")) => 3,
+        Some(Some("--after-update")) => 4,
+        Some(Some("--after-update-tray")) => 5,
+        Some(Some("--apply-update")) => return update::apply(false),
+        Some(Some("--apply-update-tray")) => return update::apply(true),
+        _ => return fail("可选启动参数为 --tray 或 --check-tray。"),
+    };
+    let diagnose = matches!(mode, 2 | 3);
     // SAFETY: 窗口在本线程内运行消息循环。只传入固定回调，关窗后不再回调。
-    let rc = unsafe { nc_window(invoke, wide(env!("CARGO_PKG_VERSION")).as_ptr()) };
+    let rc = unsafe {
+        nc_window(
+            if diagnose { tray_check } else { invoke },
+            wide(env!("CARGO_PKG_VERSION")).as_ptr(),
+            known,
+            mode,
+            update::control,
+        )
+    };
+    if mode == 3 {
+        std::process::exit(if rc == 0 { update::probe_code() } else { 1 });
+    }
     if let Ok(mut worker) = WORKER.lock()
         && let Some(handle) = worker.take()
     {
         gate::quit();
         let _ = handle.join();
     }
-    if rc != 0 {
+    if !diagnose {
+        update::stop(rc == 2 && Receipt::vacant().is_ok());
+    }
+    if !matches!(rc, 0 | 2) {
         fail("创建窗口或网络监控失败，请重新启动独立版。")
     }
 }
@@ -432,6 +551,20 @@ mod tests {
         assert!(WORKER.lock().unwrap().is_none());
         for i in 0..50 {
             window.apply_resolved(ENABLE, route).unwrap();
+            if i == 0 {
+                let config = gate::plan();
+                assert!(gate::begin(config).is_some());
+                assert!(gate::take_enrollment(config));
+                assert!(!gate::take_enrollment(config));
+                gate::cancel_active();
+                window.apply_resolved(RETRY, route).unwrap();
+                window.apply_resolved(NETWORK, Current::default()).unwrap();
+                window.apply_resolved(NETWORK, route).unwrap();
+                let returned = gate::plan();
+                assert!(gate::begin(returned).is_some());
+                assert!(!gate::take_enrollment(returned));
+                gate::cancel_active();
+            }
             worker(false).unwrap();
             assert!(WORKER.lock().unwrap().is_some());
             assert!(gate::plan().enabled && permitted());
@@ -443,6 +576,20 @@ mod tests {
             unknown.hash[0] = 6;
             window.apply_resolved(NETWORK, unknown).unwrap();
             assert!(!permitted() && !gate::current());
+            if i == 0 {
+                assert!(Settings::load(&dir).unwrap().paused);
+                window.label = "同一显示名".to_owned();
+                window.apply_resolved(TRUST, unknown).unwrap();
+                assert!(permitted() && gate::plan().paused);
+                window.apply_resolved(NETWORK, route).unwrap();
+                assert!(permitted() && gate::plan().paused);
+                window.apply_resolved(NETWORK, unknown).unwrap();
+                assert!(permitted() && gate::plan().paused);
+                assert_eq!(Settings::load(&dir).unwrap().networks.len(), 2);
+                window.apply_resolved(FORGET_BASE + 1, unknown).unwrap();
+                assert!(!permitted() && gate::plan().paused);
+                assert_eq!(Settings::load(&dir).unwrap().networks.len(), 1);
+            }
             window.apply_resolved(RESUME, route).unwrap();
             assert!(!gate::plan().paused && permitted());
             window.apply_resolved(DISABLE, route).unwrap();
@@ -457,6 +604,39 @@ mod tests {
             assert!(!Settings::load(&dir).unwrap().enabled);
             assert!(Receipt::vacant().is_ok() && vault::vacant().is_ok());
         }
+        // 独立临时目录内走实际 DPAPI 与原子提交，绝不连接任何地址。
+        use crate::binding::Scope;
+        let a = Scope::fixture(10, 17);
+        let b = Scope::fixture(11, 17);
+        let other = Scope::fixture(11, 18);
+        for ticket in [None, Some([42; 32])] {
+            let pending = Receipt::reserve_for(a, ticket, true).unwrap();
+            assert!(Receipt::reserve_for(a, ticket, true).is_err());
+            assert!(pending.validate().is_ok());
+            assert!(!pending.reusable(a, true) && !pending.reusable(b, true));
+            assert_eq!(pending.release_rights(b, None, true), Ok(false));
+            let ready = pending.confirm().unwrap();
+            assert!(pending.validate().is_err() && pending.clear().is_err());
+            assert!(ready.validate().is_ok() && ready.confirm().is_err());
+            assert!(
+                ready.reusable(b, true)
+                    && !ready.reusable(b, false)
+                    && !ready.reusable(other, true)
+            );
+            assert_eq!(ready.release_rights(b, Some(ready), true), Ok(true));
+            assert!(ready.release_rights(b, Some(pending), true).is_err());
+            assert!(ready.release_rights(other, Some(ready), true).is_err());
+            assert!(ready.release_rights(a, None, false).is_err());
+            ready.clear().unwrap();
+            let prior = Receipt::reserve_for(a, ticket, false).unwrap();
+            assert!(!prior.reusable(b, true) && !prior.reusable(b, false));
+            assert!(prior.release_rights(b, Some(prior), true).is_err());
+            prior.clear().unwrap();
+        }
+        assert!(window.apply_resolved(FORGET_END, route).is_err());
+        window.apply_resolved(FORGET_ALL, route).unwrap();
+        assert!(!permitted() && !gate::plan().enabled);
+        assert!(Settings::load(&dir).unwrap().networks.is_empty());
         gate::quit();
         worker(false).unwrap();
         std::fs::remove_file(dir.join(settings::FILE)).unwrap();
@@ -474,21 +654,22 @@ mod tests {
             kind: 1,
             profile: [3; 16],
             epoch: 5,
+            ..Route::default()
         };
         ui.route = Current {
             hash: digest(route).unwrap(),
             epoch: 5,
             ..Current::default()
         };
-        assert!(!ui.route.trusted(ui.prefs));
+        assert!(!ui.route.trusted(&ui.prefs));
         ui.prefs = ui.options(ENABLE).unwrap();
-        assert!(ui.prefs.enabled && !ui.prefs.files && ui.route.trusted(ui.prefs));
+        assert!(ui.prefs.enabled && !ui.prefs.files && ui.route.trusted(&ui.prefs));
         route.index = 7;
         route.epoch = 9;
-        assert_eq!(digest(route), Some(ui.prefs.trusted));
+        assert_eq!(digest(route), Some(ui.prefs.networks[0].key));
         route.profile[0] = 4;
         ui.route.hash = digest(route).unwrap();
-        assert!(!ui.route.trusted(ui.prefs));
+        assert!(!ui.route.trusted(&ui.prefs));
         assert_eq!(ui.options(NETWORK).unwrap(), ui.prefs);
         ui.prefs = ui.options(DISABLE).unwrap();
         assert!(!ui.prefs.enabled);

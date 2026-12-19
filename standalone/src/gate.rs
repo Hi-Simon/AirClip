@@ -7,19 +7,19 @@ use std::{
     time::Duration,
 };
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct Network(Option<(Ipv4Addr, u8)>);
+pub struct Network(Option<(Ipv4Addr, u8, Option<u32>)>);
 impl Network {
     pub fn parse(addr: Option<&str>, prefix: Option<u64>) -> Self {
         match (addr.and_then(|v| v.parse::<Ipv4Addr>().ok()), prefix) {
-            (Some(ip), Some(n @ 8..=30)) if ip.is_private() => Self(Some((ip, n as u8))),
+            (Some(ip), Some(n @ 8..=30)) if ip.is_private() => Self(Some((ip, n as u8, None))),
             _ => Self(None),
         }
     }
     pub fn local(lan: Lan) -> Self {
-        Self(Some((lan.ip, lan.prefix)))
+        Self(Some((lan.ip, lan.prefix, Some(lan.index))))
     }
     pub fn lan(self) -> Option<Lan> {
-        let (addr, bits) = self.0?;
+        let (addr, bits, expected) = self.0?;
         let inventory = if_addrs::get_if_addrs().ok()?;
         let mut matches = inventory.iter().filter_map(|i| {
             if !i.is_oper_up() || i.is_loopback() {
@@ -31,7 +31,7 @@ impl Network {
             }
         });
         let index = matches.next()?;
-        if matches.next().is_some() {
+        if expected.is_some_and(|v| v != index) || matches.next().is_some() {
             return None;
         }
         Lan::from_inventory(index, &inventory)
@@ -102,6 +102,7 @@ pub enum Command {
 struct Control {
     plan: Plan,
     active: Option<(u64, Arc<Signals>)>,
+    enrollment: bool,
 }
 struct Bus {
     state: Mutex<Control>,
@@ -121,6 +122,7 @@ pub fn init(net: Network) {
                 ..Default::default()
             },
             active: None,
+            enrollment: false,
         }),
         wake: Condvar::new(),
     });
@@ -130,8 +132,12 @@ pub fn apply(action: Command) {
 }
 /// 在同一把锁中提交授权版本、网络与开关，避免取消后短暂按旧选项建立新会话。
 pub(crate) fn commit(change: impl FnOnce(&mut Plan) -> bool) {
+    configure(false, change)
+}
+pub(crate) fn configure(enroll: bool, change: impl FnOnce(&mut Plan) -> bool) {
     let mut s = bus().state.lock().unwrap();
     if !s.plan.exit && change(&mut s.plan) {
+        s.enrollment = enroll && s.plan.eligible();
         if let Some((_, signals)) = s.active.take() {
             signals.request(4)
         }
@@ -154,6 +160,14 @@ pub fn begin(p: Plan) -> Option<Arc<Signals>> {
     let signal = Arc::new(Signals::default());
     s.active = Some((p.generation, signal.clone()));
     Some(signal)
+}
+// 独立版只在用户点击后允许进行一次新配对。锁屏、换网或重连都不能重新打开配对入口。
+pub(crate) fn take_enrollment(p: Plan) -> bool {
+    let mut s = bus().state.lock().unwrap();
+    if p != s.plan || !p.eligible() || !s.active.as_ref().is_some_and(|(v, _)| *v == p.generation) {
+        return false;
+    }
+    std::mem::take(&mut s.enrollment)
 }
 pub fn cancel_active() {
     if let Some((_, sig)) = bus().state.lock().unwrap().active.take() {

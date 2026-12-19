@@ -10,12 +10,30 @@ pub enum Format {
     // 备忘录只复制单张 PNG 时也同时声明专有富文本。只准单独索取 PNG。
     NotesPng,
     Jpeg,
+    Gif,
+    Heic,
+    Heif,
 }
 impl Format {
+    pub fn native(self) -> bool {
+        matches!(self, Self::Gif | Self::Heic | Self::Heif)
+    }
+    pub fn codec(self) -> crate::pixels::Codec {
+        use crate::pixels::Codec;
+        match self {
+            Self::Jpeg => Codec::Jpeg,
+            Self::Png | Self::NotesPng => Codec::Png,
+            Self::Gif => Codec::Gif,
+            Self::Heic | Self::Heif => Codec::Heif,
+        }
+    }
     pub fn uti(self) -> &'static str {
         match self {
             Self::Png | Self::NotesPng => "public.png",
             Self::Jpeg => "public.jpeg",
+            Self::Gif => "com.compuserve.gif",
+            Self::Heic => "public.heic",
+            Self::Heif => "public.heif",
         }
     }
 }
@@ -38,7 +56,7 @@ pub fn inspect(s: &PasteboardSnapshot) -> Option<Offer> {
     };
     if item.index != 0
         || item.types.is_empty()
-        || item.types.len() > 5
+        || item.types.len() > 7
         || item.data.len() > item.types.len()
     {
         return None;
@@ -54,7 +72,13 @@ pub fn inspect(s: &PasteboardSnapshot) -> Option<Offer> {
         }
         if !matches!(
             uti.as_str(),
-            "public.png" | "public.jpeg" | "public.image" | "public.tiff" | "public.heic"
+            "public.png"
+                | "public.jpeg"
+                | "public.image"
+                | "public.tiff"
+                | "public.heic"
+                | "public.heif"
+                | "com.compuserve.gif"
         ) || item.types[..i].contains(uti)
         {
             return None;
@@ -86,7 +110,13 @@ pub fn inspect(s: &PasteboardSnapshot) -> Option<Offer> {
             size: None,
         });
     }
-    for format in [Format::Png, Format::Jpeg] {
+    for format in [
+        Format::Gif,
+        Format::Heic,
+        Format::Heif,
+        Format::Png,
+        Format::Jpeg,
+    ] {
         if !item.types.iter().any(|s| s == format.uti()) {
             continue;
         }
@@ -174,7 +204,15 @@ mod tests {
         ] {
             assert!(inspect(&item(&["public.png", other], Some(100))).is_none())
         }
-        assert!(inspect(&item(&["public.heic"], None)).is_none());
+        for raw in [Format::Heic, Format::Heif, Format::Gif] {
+            assert_eq!(
+                inspect(&item(&["public.png", raw.uti()], None))
+                    .unwrap()
+                    .format,
+                raw
+            );
+            assert!(inspect(&item(&[raw.uti(), "public.file-url"], None)).is_none());
+        }
         let mut s = item(&["public.jpeg", "public.png"], Some(12));
         assert_eq!(inspect(&s).unwrap().format, Format::Png);
         s.items.push(s.items[0].clone());

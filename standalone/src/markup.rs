@@ -75,13 +75,18 @@ pub fn fallback(s: &str, html: bool) -> Option<Bytes> {
 // 仅封装已重建的可见选区，Unicode 标量按 HTML 字符引用输出，代理对合并为一个引用。
 // 长度在申请内存前精确计算。超出协议/提交预算时继续使用带编码声明的 UTF-8。
 pub fn for_phone(fragment: Bytes) -> Option<Bytes> {
-    const START: &[u8] = b"<html><head><meta charset=\"utf-8\"></head><body>";
+    // 只指定图片的行内布局，保留用户有意加入的换行和段落。目标应用仍可重排附件。
+    let start: &[u8] = if fragment.windows(5).any(|w| w == b"<img ") {
+        b"<html><head><meta charset=\"utf-8\"><style>img{display:inline;vertical-align:middle;max-width:100%;height:auto}</style></head><body>"
+    } else {
+        b"<html><head><meta charset=\"utf-8\"></head><body>"
+    };
     const END: &[u8] = b"</body></html>";
     let original = std::str::from_utf8(&fragment).ok()?;
     if original.is_empty() || original.contains('\0') {
         return None;
     }
-    let overhead = START.len() + END.len();
+    let overhead = start.len() + END.len();
     let digits = |c: char| ((u32::BITS - (c as u32).leading_zeros()).div_ceil(4)) as usize;
     let expanded = original.chars().try_fold(overhead, |n, c| {
         n.checked_add(if c.is_ascii() { 1 } else { 4 + digits(c) })
@@ -97,7 +102,7 @@ pub fn for_phone(fragment: Bytes) -> Option<Bytes> {
         return None;
     }
     value.try_reserve_exact(n).ok()?;
-    value.extend_from_slice(START);
+    value.extend_from_slice(start);
     if ascii && expanded != fragment.len() + overhead {
         let mut start = 0;
         for (i, c) in original.char_indices() {
@@ -127,7 +132,7 @@ fn payload(input: &[u8]) -> Option<&[u8]> {
     }
     Some(&input[..end])
 }
-pub fn from_windows(bytes: &[u8]) -> Option<Bytes> {
+fn selected_fragment(bytes: &[u8]) -> Option<(&[u8], bool)> {
     let all = std::str::from_utf8(payload(bytes)?).ok()?;
     // 无 HTML 上下文时正文可以直接以普通文字开头，不能用第一个 '<' 作为头部边界。
     let first = |name: &str| {
@@ -167,6 +172,7 @@ pub fn from_windows(bytes: &[u8]) -> Option<Bytes> {
         return None;
     }
     // 一些编辑器的渲染片段比真正选区宽。若提供选区，就不能把片段上下文发给另一端。
+    let original = (a, b);
     let (a, b) = if head
         .split(['\r', '\n'])
         .any(|l| l.starts_with("StartSelection:") || l.starts_with("EndSelection:"))
@@ -179,7 +185,28 @@ pub fn from_windows(bytes: &[u8]) -> Option<Bytes> {
     } else {
         (a, b)
     };
-    html(all.get(a..b)?.as_bytes(), false)
+    Some((all.get(a..b)?.as_bytes(), original == (a, b)))
+}
+pub fn from_windows(bytes: &[u8]) -> Option<Bytes> {
+    html(selected_fragment(bytes)?.0, false)
+}
+pub fn from_windows_paired(
+    bytes: &[u8],
+    mut image: impl FnMut() -> Option<(crate::media::Format, Bytes)>,
+) -> Option<Bytes> {
+    let (part, full) = selected_fragment(bytes)?;
+    // 必须是完整选区并只有一处图片槽。绝不将整段选区的位图误插到更小的选区。
+    if !full
+        || part
+            .windows(4)
+            .filter(|v| v.eq_ignore_ascii_case(b"<img"))
+            .take(2)
+            .count()
+            != 1
+    {
+        return html(part, false);
+    }
+    rebuild(part, false, &mut image, None)
 }
 pub fn to_windows(fragment: &[u8]) -> Option<Bytes> {
     const BEGIN: &str = "<html><head><meta charset=\"utf-8\"></head><body><!--StartFragment-->";
@@ -402,7 +429,132 @@ fn plain_part(out: &mut Buf, mut s: &str) -> Option<()> {
     }
     out.add(s)
 }
+// 只重建选区内实际携带的位图。完全不访问 URL、文件、对象、CSS 资源或浏览器缓存。
+fn data_source(mut attrs: &str) -> Option<&str> {
+    let mut src = None;
+    loop {
+        attrs = attrs.trim_start();
+        if attrs.is_empty() || attrs == "/" {
+            return src;
+        }
+        let end = attrs
+            .find(|c: char| c == '=' || c.is_ascii_whitespace())
+            .unwrap_or(attrs.len());
+        if end == 0 {
+            return None;
+        }
+        let key = &attrs[..end];
+        attrs = attrs[end..].trim_start();
+        if key.eq_ignore_ascii_case("hidden") {
+            return None;
+        }
+        let Some(rest) = attrs.strip_prefix('=') else {
+            continue;
+        };
+        attrs = rest.trim_start();
+        let value;
+        if attrs.starts_with(['\'', '"']) {
+            let e = 1 + attrs[1..].find(attrs.as_bytes()[0] as char)?;
+            value = &attrs[1..e];
+            attrs = &attrs[e + 1..];
+        } else {
+            let end = attrs.find(char::is_whitespace).unwrap_or(attrs.len());
+            value = &attrs[..end];
+            attrs = &attrs[end..];
+        }
+        if key.eq_ignore_ascii_case("src") {
+            if src.replace(value).is_some() {
+                return None;
+            }
+        } else if key.eq_ignore_ascii_case("style") && hidden(value) {
+            return None;
+        }
+    }
+}
+fn checked_data(attrs: &str) -> Option<(&'static str, &str)> {
+    use crate::pixels::{Codec, encoded_length};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (ty, src) = data_source(attrs)?.split_once(',')?;
+    let (mime, codec) = [
+        ("data:image/png;base64", Codec::Png),
+        ("data:image/jpeg;base64", Codec::Jpeg),
+        ("data:image/gif;base64", Codec::Gif),
+        ("data:image/heic;base64", Codec::Heif),
+        ("data:image/heif;base64", Codec::Heif),
+    ]
+    .into_iter()
+    .find(|(mime, _)| ty.eq_ignore_ascii_case(mime))?;
+    if src.is_empty() || !src.len().is_multiple_of(4) || src.len() > DATA {
+        return None;
+    }
+    let mut bytes = crate::resource::allocate(src.len() / 4 * 3)?;
+    let n = STANDARD.decode_slice(src, &mut bytes).ok()?;
+    (encoded_length(&bytes[..n], codec)? == n).then_some((mime, src))
+}
+// 将独立像素条目附加到选区。只在目标要求 HTML 时运行，不重复编码现有内嵌图片。
+pub(crate) fn append_image(
+    html: &mut Bytes,
+    format: crate::media::Format,
+    bytes: &[u8],
+) -> Option<()> {
+    use crate::media::Format;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mime = match format {
+        Format::Png | Format::NotesPng => "png",
+        Format::Jpeg => "jpeg",
+        Format::Gif => "gif",
+        Format::Heic => "heic",
+        Format::Heif => "heif",
+    };
+    let n = crate::pixels::encoded_length(bytes, format.codec())?;
+    if n != bytes.len() {
+        return None;
+    }
+    let start = format!("<img src=\"data:image/{mime};base64,");
+    let size = n.div_ceil(3).checked_mul(4)?;
+    let extra = start.len().checked_add(size + 2)?;
+    if html.len().checked_add(extra)? > DATA || !available(extra) {
+        return None;
+    }
+    html.try_reserve_exact(extra).ok()?;
+    html.extend_from_slice(start.as_bytes());
+    let at = html.len();
+    html.resize(at + size, 0);
+    if STANDARD.encode_slice(bytes, &mut html[at..]).ok()? != size {
+        return None;
+    }
+    html.extend_from_slice(b"\">");
+    Some(())
+}
 pub fn html(raw: &[u8], plain: bool) -> Option<Bytes> {
+    rebuild(raw, plain, || None, None)
+}
+// 字节位置以净化后的片段为准，地址只借用原表示。在普通 HTML、纯文本等路径上不收集。
+pub(crate) const MAX_IMAGE_SLOTS: usize = 1024;
+pub(crate) fn local_id(url: &str) -> bool {
+    let Some(path) = url
+        .strip_prefix("file:///")
+        .or_else(|| url.strip_prefix("file://localhost/"))
+    else {
+        return false;
+    };
+    url.len() <= 8192
+        && path.bytes().all(|b| b.is_ascii_graphic())
+        && !path.contains(['\\', '?', '#', '"', '\'', '<', '>'])
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+pub(crate) type ImageSlot<'a> = (usize, &'a str);
+pub(crate) fn notes_html<'a>(raw: &'a [u8], slots: &mut Vec<ImageSlot<'a>>) -> Option<Bytes> {
+    slots.clear();
+    rebuild(raw, false, || None, Some(slots))
+}
+fn rebuild<'a>(
+    raw: &'a [u8],
+    plain: bool,
+    mut attached: impl FnMut() -> Option<(crate::media::Format, Bytes)>,
+    mut slots: Option<&mut Vec<ImageSlot<'a>>>,
+) -> Option<Bytes> {
     let mut s = std::str::from_utf8(raw)
         .ok()?
         .trim_start_matches('\u{feff}')
@@ -463,6 +615,39 @@ pub fn html(raw: &[u8], plain: bool) -> Option<Bytes> {
                 read_styles(&s[..idx], &mut rules)?;
             }
             s = &s[idx + closing.len()..];
+            continue;
+        }
+        if tag == "img" {
+            if !close
+                && !plain
+                && let Some((mime, src)) = checked_data(&t[n..])
+            {
+                out.add("<img src=\"")?;
+                out.add(mime)?;
+                out.add(",")?;
+                out.add(src)?;
+                out.add("\">")?;
+            } else if !close
+                && !plain
+                && data_source(&t[n..])
+                    .is_some_and(|s| s.starts_with("cid:") || s.starts_with("blob:"))
+                && let Some((format, raw)) = attached()
+            {
+                // 忽略 CID/Blob 的地址，只取本次系统剪贴板已经公开的独立图片。
+                append_image(&mut out.0, format, &raw)?;
+            } else if !close
+                && let Some(ref mut list) = slots
+                && let Some(src) = data_source(&t[n..])
+                && local_id(src)
+            {
+                if list.len() >= MAX_IMAGE_SLOTS {
+                    // 位置太多只保留安全文本，不能只还原前一部分。
+                    list.clear();
+                    slots = None;
+                } else {
+                    list.push((out.0.len(), src));
+                }
+            }
             continue;
         }
         // 丢弃带隐藏内容的表示，不能靠去掉隐藏样式把它变成可见正文。
@@ -654,6 +839,111 @@ mod tests {
             "<span style='visibility:hidden'>x</span>",
         ] {
             assert!(html(h.as_bytes(), false).is_none());
+        }
+    }
+    #[test]
+    fn embedded_picture_round_trip_keeps_order_and_excludes_external_content() {
+        let gif=b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b";
+        let mut mixed = Bytes::new("<b>苹果</b>".as_bytes().to_vec());
+        append_image(&mut mixed, crate::media::Format::Gif, gif).unwrap();
+        mixed.extend_from_slice(b"end");
+        let clean = html(&mixed, false).unwrap();
+        assert_eq!(clean, mixed);
+        assert_eq!(html(&mixed, true).unwrap().as_slice(), "苹果end".as_bytes());
+        assert_eq!(from_windows(&to_windows(&mixed).unwrap()).unwrap(), mixed);
+        let mobile = for_phone(mixed).unwrap();
+        let view = std::str::from_utf8(&mobile).unwrap();
+        assert!(
+            view.contains("<img src=\"data:image/gif;base64,")
+                && view.ends_with("end</body></html>")
+        );
+        let cid = to_windows(b"front<img src='cid:private'>back").unwrap();
+        let result = from_windows_paired(&cid, || {
+            Some((crate::media::Format::Gif, Bytes::new(gif.to_vec())))
+        })
+        .unwrap();
+        let s = std::str::from_utf8(&result).unwrap();
+        assert!(
+            s.starts_with("front<img src=\"data:image/gif;base64,")
+                && s.ends_with("back")
+                && !s.contains("private")
+        );
+        let many = to_windows(b"A<img src='cid:abc'><img src='cid:def'>B").unwrap();
+        assert_eq!(
+            from_windows_paired(&many, || panic!("不猜测多图顺序"))
+                .unwrap()
+                .as_slice(),
+            b"AB"
+        );
+        for bad in [
+            "https://hidden/path",
+            "file:///C:/private",
+            "data:image/svg+xml;base64,PHN2Zz4=",
+            "data:image/png;base64,AAAA",
+            "data:image/gif;base64,SGVsbG8=",
+        ] {
+            let input = format!("A<img onload='alert(1)' src='{bad}'>B");
+            assert_eq!(html(input.as_bytes(), false).unwrap().as_slice(), b"AB");
+        }
+    }
+    #[test]
+    fn portable_sample_retains_both_images_in_order() {
+        let sample = include_str!("../examples/content/图文混排.html");
+        let body = sample
+            .split_once("<div class=\"sample\">")
+            .unwrap()
+            .1
+            .split_once("</div>")
+            .unwrap()
+            .0;
+        let data = html(body.as_bytes(), false).unwrap();
+        // 同一行图文在 CF_HTML 和手机表示之间不得增加硬换行或块级包装。
+        let sent = for_phone(from_windows(&to_windows(body.as_bytes()).unwrap()).unwrap()).unwrap();
+        let phone = std::str::from_utf8(&sent).unwrap();
+        assert!(
+            !phone.contains(['\n', '\r'])
+                && !["<br", "<p>", "<div", "<pre"]
+                    .iter()
+                    .any(|tag| phone.contains(tag))
+        );
+        assert_eq!(phone.matches("<img ").count(), 2);
+        assert!(phone.contains("img{display:inline;"));
+        assert_eq!(
+            html(&sent, true).unwrap().as_slice(),
+            "开头 🍏中间结束".as_bytes()
+        );
+        let s = std::str::from_utf8(&data).unwrap();
+        let pos = [
+            "开头 🍏",
+            "data:image/png;base64,",
+            "中间",
+            "data:image/gif;base64,",
+            "结束",
+        ]
+        .map(|t| s.find(t).unwrap());
+        assert!(pos.windows(2).all(|p| p[0] < p[1]));
+        assert_eq!(
+            html(&data, true).unwrap().as_slice(),
+            "开头 🍏中间结束".as_bytes()
+        );
+        assert_eq!(data, from_windows(&to_windows(&data).unwrap()).unwrap());
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        for (mime, codec) in [
+            ("png", crate::pixels::Codec::Png),
+            ("gif", crate::pixels::Codec::Gif),
+        ] {
+            let field = s
+                .split_once(&format!("data:image/{mime};base64,"))
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap();
+            let original = STANDARD.decode(field).unwrap();
+            let decoder = crate::pixels::Decoder::with_codec(&original, codec).unwrap();
+            let mut dib = vec![0; decoder.len];
+            assert_eq!(dib.len(), 124 + 96 * 56 * 4);
+            decoder.render(&mut dib).unwrap();
         }
     }
     #[test]

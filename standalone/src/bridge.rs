@@ -45,6 +45,7 @@ struct Bridge {
     handle: usize,
     versions: Versions,
     last: Option<Instant>,
+    connected_at: Option<Instant>,
     error: Option<&'static str>,
 }
 thread_local! {static PC:RefCell<Bridge>=RefCell::new(Bridge::default());}
@@ -52,8 +53,12 @@ pub fn attach(hwnd: usize) {
     PC.with_borrow_mut(|b| {
         b.handle = hwnd;
         b.versions = Versions::default();
+        b.connected_at = None;
         b.error = None;
     })
+}
+pub fn online_for() -> Option<std::time::Duration> {
+    PC.with_borrow(|b| b.connected_at.map(|at| at.elapsed()))
 }
 pub fn fault() -> Option<&'static str> {
     PC.with_borrow(|b| b.error)
@@ -114,9 +119,10 @@ impl Bridge {
             return 0;
         }
         if let Some(next) = win::publish(self.handle, expect, body) {
-            self.versions.reset(next)
+            self.versions.reset(next);
+            ipc::item_ok();
         } else if win::version() == expect {
-            ipc::status("系统剪贴板忙，已跳过这一次。请重新复制", "warn", "retry");
+            ipc::item_status("系统剪贴板忙，已跳过这一次。请重新复制", "warn", "retry");
         }
         1
     }
@@ -127,6 +133,7 @@ impl Bridge {
         match event {
             CHECK => 1,
             READY => {
+                self.connected_at.get_or_insert_with(Instant::now);
                 crate::demand::cancel(self.handle);
                 self.versions.reset(win::version());
                 ipc::connected();
@@ -135,7 +142,7 @@ impl Bridge {
             LOCK => {
                 crate::demand::cancel(self.handle);
                 self.versions.reset(0);
-                ipc::status("等待 iPhone 解锁或重新连接", "neutral", "pause");
+                ipc::phone_locked();
                 1
             }
             BEFORE_READ => {
@@ -159,7 +166,10 @@ impl Bridge {
                 self.versions.reset(win::version());
                 1
             }
-            WRITTEN => 1,
+            WRITTEN => {
+                ipc::item_ok();
+                1
+            }
             _ => 0,
         }
     }
@@ -211,12 +221,24 @@ pub fn take_picture() -> PictureEvent {
         PictureEvent::Send { version: seq }
     })
 }
-pub fn picture_bytes(version: u32) -> Option<crate::pixels::Bytes> {
+pub fn picture_format(version: u32) -> Option<crate::media::Format> {
+    PC.with_borrow(|b| {
+        if b.versions.baseline != version || !permitted() {
+            return None;
+        }
+        win::picture_type(b.handle, version)
+    })
+}
+pub fn picture_bytes(version: u32, format: crate::media::Format) -> Option<crate::pixels::Bytes> {
     PC.with_borrow(|b| {
         if b.versions.baseline != version || !permitted() || !win::has_picture(b.handle, version) {
             return None;
         }
-        let png = win::capture_picture(b.handle, version)?;
+        let png = if format.native() {
+            win::capture_original(b.handle, version, format)?
+        } else {
+            win::capture_picture(b.handle, version)?
+        };
         (permitted() && win::has_picture(b.handle, version)).then_some(png)
     })
 }
@@ -315,11 +337,17 @@ pub fn authorize_document() -> bool {
     document_allowed()
 }
 pub fn own_document(ticket: &crate::file_link::Ticket) -> bool {
-    let n = win::version();
-    if n == 0 || !ticket.live() || n != win::version() {
+    // Explorer 获取 OLE 内容时可能增加序号。只要所有权仍在本助手就不能撤销。
+    if !ticket.live() {
         return false;
     }
-    PC.with_borrow_mut(|b| b.versions.reset(n));
+    let n = win::version();
+    if !ticket.live() {
+        return false;
+    }
+    if n != 0 && n == win::version() {
+        PC.with_borrow_mut(|b| b.versions.reset(n));
+    }
     true
 }
 pub fn cleared_document(seq: u32) {
@@ -344,11 +372,11 @@ pub fn announce_text(offer: crate::rich::Offer) -> crate::Result<()> {
             let label = if offer.choice(crate::rich::Target::Html).is_some() {
                 "已登记富文本 · 可在支持格式的应用中粘贴"
             } else {
-                "已登记文字 · 请在两分钟内粘贴"
+                "已登记文字 · 保持连接即可重复粘贴"
             };
             ipc::status(label, "ok", "pause");
         } else if permitted() && win::version() == expect {
-            ipc::status("无法登记文字 · 请重新复制", "warn", "pause");
+            ipc::item_status("无法登记文字 · 请重新复制", "warn", "pause");
         }
         Ok(())
     })
@@ -366,7 +394,8 @@ pub fn announce_picture(offer: crate::media::Offer) -> crate::Result<()> {
         if permitted()
             && let Some(next) = win::announce_picture(b.handle, expect, offer)
         {
-            b.versions.reset(next)
+            b.versions.reset(next);
+            ipc::item_ok();
         }
         Ok(())
     })

@@ -19,7 +19,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::windows::named_pipe::NamedPipeClient,
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, timeout},
 };
 use windows_sys::Win32::{
     Foundation::{GENERIC_READ, HANDLE, LocalFree},
@@ -37,7 +37,6 @@ use windows_sys::Win32::{
     },
 };
 
-pub const LIFE: Duration = Duration::from_secs(120);
 const CONNECT: Duration = Duration::from_millis(1600);
 // 最后一个文件资格释放本进程的 OLE 线程。外部助手由自身管理。
 struct LocalFiles(Option<fn()>);
@@ -57,7 +56,6 @@ pub struct Ticket {
     pub batch: Batch,
     index: Option<usize>,
     incoming: Option<(usize, Sha256)>,
-    end: Instant,
 }
 fn user_owns(pipe: HANDLE) -> bool {
     // SAFETY: TOKEN_USER 及变长 SID 同时存放于按指针对齐的栈缓冲区，
@@ -95,13 +93,14 @@ fn user_owns(pipe: HANDLE) -> bool {
         ok
     }
 }
-async fn connect(local: bool) -> Option<(NamedPipeClient, u32)> {
+pub(crate) async fn connect(local: bool) -> Option<(NamedPipeClient, u32)> {
     let me = std::process::id();
     let mut session = 0;
     if unsafe { ProcessIdToSessionId(me, &mut session) } == 0 || session == 0 {
         return None;
     }
-    let path = format!(r"\\.\pipe\NekoClip.Files.2.{session}.{me}");
+    let mut path = format!(r"\\.\pipe\NekoClip.Files.2.{session}.{me}");
+    let mut legacy = true;
     let until = Instant::now() + Duration::from_millis(440);
     let f = loop {
         match OpenOptions::new()
@@ -115,6 +114,15 @@ async fn connect(local: bool) -> Option<(NamedPipeClient, u32)> {
             // 仅在上一条连接尚未释放的短窗口等待，不轮询缺席的助手。
             Err(e) if e.raw_os_error() == Some(231) && Instant::now() < until => {
                 tokio::time::sleep(Duration::from_millis(12)).await
+            }
+            // 登录唤醒器只接受固定版本、同用户和同会话的插件。连接本身不读取剪贴板。
+            Err(e) if !local && legacy && e.kind() == std::io::ErrorKind::NotFound => {
+                legacy = false;
+                path = format!(
+                    r"\\.\pipe\NekoClip.Files.Wake.{}.{session}",
+                    // 唤醒管道属于冻结的插件适配器，独立版升级不改变其名称。
+                    "0.9.5"
+                );
             }
             Err(_) => return None,
         }
@@ -218,7 +226,6 @@ impl Ticket {
                 batch,
                 index: None,
                 incoming: None,
-                end: Instant::now() + LIFE,
             })
         })
         .await
@@ -226,14 +233,14 @@ impl Ticket {
         .flatten()
     }
     pub fn live(&self) -> bool {
-        Instant::now() < self.end && crate::win::owns_file(self.server, self.marker)
+        crate::win::owns_file(self.server, self.marker)
     }
     // read_u8 只读单字节。select! 被手机通知或本机事件打断后可以从同一位置继续。
     pub async fn requested(slot: &mut Option<Self>) -> bool {
         let Some(t) = slot.as_mut() else {
             return std::future::pending().await;
         };
-        matches!(timeout_at(t.end, t.pipe.read_u8()).await, Ok(Ok(b'F'))) && t.live()
+        matches!(t.pipe.read_u8().await, Ok(b'F')) && t.live()
     }
     pub async fn request_index(&mut self) -> Option<usize> {
         let id = timeout(CONNECT, self.pipe.read_u32_le()).await.ok()?.ok()? as usize;
@@ -241,7 +248,6 @@ impl Ticket {
             return None;
         }
         self.index = Some(id);
-        self.end = Instant::now() + LIFE;
         Some(id)
     }
     pub async fn commit(&mut self, allowed: impl Fn() -> bool) -> bool {
@@ -258,7 +264,6 @@ impl Ticket {
         ) {
             return false;
         }
-        self.end = Instant::now() + LIFE;
         allowed() && self.live()
     }
     // 新的手机内容到达时先撤旧项。只认辅助程序在持有剪贴板锁时返回的清空序号。
@@ -307,7 +312,6 @@ impl Sink for Ticket {
             hash.update(block);
             crate::body::progress()
         }
-        self.end = Instant::now() + LIFE;
         Some(())
     }
 }

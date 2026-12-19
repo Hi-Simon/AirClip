@@ -8,13 +8,13 @@ $dist=Join-Path $root 'dist'
 [void][IO.Directory]::CreateDirectory($dist)
 $env:CARGO_NET_OFFLINE='true'
 & "$root/scripts/wifi-dependency.ps1"
-if(@(git -C $root status --porcelain).Count){throw '请先核对并提交全部源码变更'}
+if(@(git -C $root status --porcelain --untracked-files=normal).Count){throw '请先核对并提交全部源码变更'}
 Assert-NekoExit
 $commit=git -C $root rev-parse HEAD
 Assert-NekoExit
-$tree=git -C $root ls-tree -r --name-only HEAD
+$tree=git -C $root -c core.quotepath=false ls-tree -r --name-only HEAD
 Assert-NekoExit
-if(@($tree|Where-Object {$_ -match '(?i)(?:\.(?:exe|dll|cer|dmg|plist|pfx|p12|dpapi|v1|v2|pending|key|zip|nekoplugin)$|(?:^|/)(?:target|dist|\.private|\.tools|\.git|Downloads)/)'}).Count){throw 'Git 跟踪文件可能含有私人或编译产物'}
+if(@($tree|Where-Object {$_ -match '(?i)(?:\.(?:exe|dll|cer|dmg|plist|pfx|p12|dpapi|v1|v2|pending|key|zip|nekoplugin|p8|pem|snk|nku|crate|log|csv|sqlite|db|pdb)$|(?:^|/)(?:target|dist|\.private|\.tools|\.git|Downloads|reports|Recovery|ReleaseSigning|\.nekoclip-update)/)'}).Count){throw 'Git 跟踪文件可能含有私人或编译产物'}
 $manifest=Join-Path $root 'standalone/Cargo.toml'
 $lock=[IO.File]::ReadAllText((Join-Path $root 'standalone/Cargo.lock')).Replace([string][char]13,'')
 $hashes=@{}
@@ -41,8 +41,9 @@ foreach($entry in $metadata.packages|Sort-Object name,version){
     if(!$match){throw "找不到匹配的依赖源码 $label"}
     $bundles.Add($label,@($match.FullName,$expected))
 }
-if($bundles.Count -ne 149){throw '依赖树发生变化，先重新核对许可与对应源码范围'}
-$file=Join-Path $dist 'NekoClip-0.9.4-desktop.3-corresponding-source.zip'
+if($bundles.Count -ne 159){throw '依赖树发生变化，先重新核对许可与对应源码范围'}
+. "$root/standalone/release.ps1"
+$file=Join-Path $dist "NekoClip-$desktopVersion-Desktop-source.zip"
 $temp=Join-Path $dist ([Guid]::NewGuid().ToString('N')+'.tmp')
 try{
     git -C $root archive --format=zip '--prefix=NekoClip/' "--output=$temp" $commit
@@ -75,7 +76,7 @@ try{
             $stream=$zip.GetEntry("NekoClip/third-party/$key").Open()
             try{if((Get-FileHash -InputStream $stream).Hash -cne $bundles[$key][1]){throw "依赖回读失败 $key"}}finally{$stream.Dispose()}
         }
-        if(!$zip.GetEntry('NekoClip/installer/Launcher.cs') -or !$zip.GetEntry('NekoClip/installer/Download.cs') -or !$zip.GetEntry('NekoClip/installer/Assistant.cs') -or !$zip.GetEntry('NekoClip/LINKING-EXCEPTION.txt')){throw '归档缺少关键文件'}
+        if(!$zip.GetEntry('NekoClip/standalone/src/desktop_main.rs') -or !$zip.GetEntry('NekoClip/standalone/installer/desktop.nsi') -or !$zip.GetEntry('NekoClip/standalone/update/publisher.pub') -or !$zip.GetEntry('NekoClip/LINKING-EXCEPTION.txt')){throw '归档缺少关键文件'}
     }finally{$zip.Dispose()}
     [IO.File]::Move($temp,$file,$true)
     $digest=(Get-FileHash -LiteralPath $file).Hash

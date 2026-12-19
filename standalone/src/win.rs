@@ -83,23 +83,49 @@ impl Renderer for Native {
         picture.0.publish(DIBV5)
     }
 }
-fn render<R: Renderer>(hwnd: usize) {
+fn render<R: Renderer>(hwnd: usize, requested: u32) {
     if !R::allowed(hwnd) {
         return;
     }
-    let Some(req) = PENDING.request(hwnd) else {
+    let Some(req) = PENDING.request_format(hwnd, requested == DIBV5) else {
         return;
     };
     R::wake();
     let Some(bytes) = req.wait(|| R::allowed(hwnd)) else {
         return;
     };
-    let Some(picture) = prepare_picture(&bytes, req.offer.format == Format::Jpeg) else {
-        return;
+    let format = req.offer.format;
+    let accepted = if requested == DIBV5 {
+        let picture = if format.native() {
+            let Some(d) = crate::pixels::Decoder::with_codec(&bytes, format.codec()) else {
+                req.unsupported_preview();
+                return;
+            };
+            Block::fill(d.len, |dst| d.render(dst)).map(Picture)
+        } else {
+            prepare_picture(&bytes, format == Format::Jpeg)
+        };
+        drop(bytes);
+        picture.is_some_and(|p| req.live() && R::allowed(hwnd) && R::output(p))
+    } else if format.native() && formats().is_some_and(|f| f.ids(format).contains(&requested)) {
+        let Some(len) = crate::pixels::encoded_length(&bytes, format.codec()) else {
+            return;
+        };
+        let Some(raw) = Block::new(&bytes[..len]) else {
+            return;
+        };
+        drop(bytes);
+        req.live() && R::allowed(hwnd) && R::output_text(TextBlock(raw, requested))
+    } else {
+        false
     };
-    drop(bytes);
-    if req.live() && R::allowed(hwnd) && R::output(picture) {
-        req.complete()
+    if accepted {
+        // 系统持有已提交的格式，后续粘贴不再经过本函数。其他表示仍可按需渲染。
+        if format.native() {
+            req.next_format();
+        } else {
+            req.complete();
+        }
     }
 }
 fn text_id(f: Formats, target: crate::rich::Target) -> u32 {
@@ -192,8 +218,11 @@ unsafe extern "system" fn dispatch<R: Renderer>(
             });
             0
         }
-        WM_RENDERFORMAT if wp == DIBV5 as usize => {
-            let _ = std::panic::catch_unwind(|| render::<R>(hwnd as usize));
+        WM_RENDERFORMAT
+            if wp == DIBV5 as usize
+                || formats().is_some_and(|f| f.original.contains(&(wp as u32))) =>
+        {
+            let _ = std::panic::catch_unwind(|| render::<R>(hwnd as usize, wp as u32));
             0
         }
         WM_RENDERFORMAT => {
@@ -328,15 +357,40 @@ struct Formats {
     png: u32,
     mime_png: u32,
     jpeg: [u32; 3],
+    original: [u32; 6],
     html: u32,
     rtf: u32,
     ignore: [u32; 6],
     virtual_files: [u32; 3],
 }
 impl Formats {
-    fn pictures(self) -> [u32; 8] {
+    fn ids(&self, kind: Format) -> &[u32] {
+        match kind {
+            Format::Gif => &self.original[..2],
+            Format::Heic => &self.original[2..4],
+            Format::Heif => &self.original[4..6],
+            _ => &[],
+        }
+    }
+    fn pictures(self) -> [u32; 14] {
         let [jfif, jpeg, mime_jpeg] = self.jpeg;
-        [self.png, self.mime_png, jfif, jpeg, mime_jpeg, 17, 8, 2]
+        let [gif, mime_gif, heic, mime_heic, heif, mime_heif] = self.original;
+        [
+            self.png,
+            self.mime_png,
+            jfif,
+            jpeg,
+            mime_jpeg,
+            17,
+            8,
+            2,
+            gif,
+            mime_gif,
+            heic,
+            mime_heic,
+            heif,
+            mime_heif,
+        ]
     }
     fn new() -> Option<Self> {
         // 注册失败也必须拒绝分享，否则可能漏掉来源程序设置的隐私标记。
@@ -355,6 +409,14 @@ impl Formats {
                 register(w!("JFIF"))?,
                 register(w!("JPEG"))?,
                 register(w!("image/jpeg"))?,
+            ],
+            original: [
+                register(w!("GIF"))?,
+                register(w!("image/gif"))?,
+                register(w!("HEIC"))?,
+                register(w!("image/heic"))?,
+                register(w!("HEIF"))?,
+                register(w!("image/heif"))?,
             ],
             html: register(w!("HTML Format"))?,
             rtf: register(w!("Rich Text Format"))?,
@@ -443,7 +505,15 @@ fn policy_for(
     let class = if picture {
         pixels_only
     } else {
-        !pixels_only && (has(f.html) || rtf || (plain && !image))
+        !pixels_only
+            && (has(f.html)
+                || rtf
+                || (plain
+                    && (!image
+                        || f.original.iter().any(|&id| has(id))
+                        || has(f.png)
+                        || has(f.mime_png)
+                        || f.jpeg.iter().any(|&id| has(id)))))
     };
     class
         && ![f.private, f.origin, 15]
@@ -532,22 +602,38 @@ pub fn capture_text(handle: usize, expected: u32) -> Option<Zeroizing<String>> {
 pub fn text_types(handle: usize, expected: u32) -> Option<(bool, bool, bool)> {
     let f = formats()?;
     let clip = Clipboard::open(handle, expected)?;
-    (clip.may_share(f) && allowed() && version() == expected)
-        .then(|| (clip.has(TEXT), clip.has(f.html), clip.has(f.rtf)))
+    (clip.may_share(f) && allowed() && version() == expected).then(|| {
+        let paired =
+            clip.has(TEXT) && !clip.has(f.rtf) && f.pictures().iter().any(|&id| clip.has(id));
+        (clip.has(TEXT), clip.has(f.html) || paired, clip.has(f.rtf))
+    })
 }
 pub fn style(handle: usize, expected: u32, html: bool) -> Option<crate::pixels::Bytes> {
     let f = formats()?;
     let clip = Clipboard::open(handle, expected)?;
     let id = if html { f.html } else { f.rtf };
-    if !clip.may_share(f) || !allowed() || !clip.has(id) {
+    if !clip.may_share(f) || !allowed() {
         return None;
+    }
+    let paired = html && clip.has(TEXT) && f.pictures().iter().any(|&id| clip.has(id));
+    if !clip.has(id) {
+        if !paired || clip.has(f.rtf) {
+            return None;
+        }
+        drop(clip);
+        let mut body = crate::markup::fallback(&capture_text(handle, expected)?, true)?;
+        let (format, raw) = paired_picture(handle, expected)?;
+        crate::markup::append_image(&mut body, format, &raw)?;
+        return Some(body);
     }
     let body = copy_global(id, LIMIT)?;
     if !clip.may_share(f) || version() != expected || !allowed() {
         return None;
     }
     drop(clip);
-    if html {
+    if paired {
+        crate::markup::from_windows_paired(&body, || paired_picture(handle, expected))
+    } else if html {
         crate::markup::from_windows(&body)
     } else {
         crate::markup::rtf(body)
@@ -733,11 +819,13 @@ fn publish_block(handle: usize, expect: u32, content: Content) -> Option<u32> {
         }
         Content::Deferred(offer) => {
             // NULL 表示延迟渲染。检查格式可用性，不能把空句柄当作失败或成功的证明。
-            unsafe {
-                SetClipboardData(DIBV5, null_mut());
-            }
-            if !opened.has(DIBV5) || !owns(handle) || !allowed() {
-                return None;
+            for id in f.ids(offer.format).iter().copied().chain([DIBV5]) {
+                unsafe {
+                    SetClipboardData(id, null_mut());
+                }
+                if !opened.has(id) || !owns(handle) || !allowed() {
+                    return None;
+                }
             }
             PENDING.arm(handle, offer);
         }
@@ -857,6 +945,74 @@ fn choose_picture(
     }
     None
 }
+fn paired_picture(hwnd: usize, expected: u32) -> Option<(Format, crate::pixels::Bytes)> {
+    let f = formats()?;
+    let read = |id, cap| {
+        let clip = Clipboard::open(hwnd, expected)?;
+        if !allowed() || !clip.may_share(f) || !clip.has(TEXT) {
+            return None;
+        }
+        let raw = if clip.has(id) {
+            copy_global(id, cap)
+        } else {
+            None
+        };
+        (clip.may_share(f) && allowed() && version() == expected).then_some(raw)
+    };
+    for format in [Format::Gif, Format::Heic, Format::Heif] {
+        for &id in f.ids(format) {
+            if let Some(mut bytes) = read(id, crate::pixels::MAX_WIRE)?
+                && let Some(n) = crate::pixels::encoded_length(&bytes, format.codec())
+            {
+                bytes.truncate(n);
+                return Some((format, bytes));
+            }
+        }
+    }
+    let dib = choose_picture(f, read)?;
+    Some((Format::Png, crate::pixels::encode(dib)?))
+}
+pub fn picture_type(hwnd: usize, expected: u32) -> Option<Format> {
+    let f = formats()?;
+    let clip = Clipboard::open(hwnd, expected)?;
+    if !clip.allowed_format(f, true) || !allowed() || version() != expected {
+        return None;
+    }
+    Some(
+        [Format::Gif, Format::Heic, Format::Heif]
+            .into_iter()
+            .find(|kind| f.ids(*kind).iter().any(|&id| clip.has(id)))
+            .unwrap_or(Format::Png),
+    )
+}
+pub fn capture_original(
+    hwnd: usize,
+    expected: u32,
+    format: Format,
+) -> Option<crate::pixels::Bytes> {
+    let f = formats()?;
+    for &id in f.ids(format) {
+        let clip = Clipboard::open(hwnd, expected)?;
+        if !clip.allowed_format(f, true) || !allowed() {
+            return None;
+        }
+        if !clip.has(id) {
+            continue;
+        }
+        let Some(mut data) = copy_global(id, crate::pixels::MAX_WIRE) else {
+            continue;
+        };
+        drop(clip);
+        if !allowed() || version() != expected {
+            return None;
+        }
+        if let Some(n) = crate::pixels::encoded_length(&data, format.codec()) {
+            data.truncate(n);
+            return Some(data);
+        }
+    }
+    None
+}
 pub fn capture_picture(hwnd: usize, expected: u32) -> Option<crate::pixels::Bytes> {
     let f = formats()?;
     let dib = choose_picture(f, |id, cap| {
@@ -924,6 +1080,7 @@ mod tests {
             png: 44,
             mime_png: 47,
             jpeg: [48, 49, 59],
+            original: [61, 62, 63, 64, 65, 66],
             html: 45,
             rtf: 46,
             ignore: [50, 51, 52, 53, 54, 55],
@@ -1019,6 +1176,20 @@ mod tests {
             })
             .is_none()
         );
+        for typ in [f.png, f.jpeg[0], f.original[0], f.original[2]] {
+            assert!(policy_for(
+                false,
+                f,
+                |id| [typ, TEXT].contains(&id),
+                |_| None
+            ));
+            assert!(!policy_for(
+                false,
+                f,
+                |id| [typ, TEXT, f.private].contains(&id),
+                |_| None
+            ));
+        }
         for typ in f.pictures() {
             assert!(policy_for(true, f, |id| id == typ, |_| None));
             assert!(!policy_for(false, f, |id| id == typ, |_| None));

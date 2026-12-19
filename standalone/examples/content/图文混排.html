@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<title>NekoClip · 图文混排与多次粘贴</title>
+<style>
+*{box-sizing:border-box}html{background:#f4f6fb;color:#1f2c43;font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:44rem;margin:6vh auto;padding:1.1rem}header{letter-spacing:.13em;font:600 .8rem/2 system-ui;color:#2250a2}
+h1{font-size:1.9rem;line-height:1.25;margin:.5em 0}h2{font-size:1.1rem;margin-top:2rem}p,li{color:#475975}
+.sample,.target{background:white;border:1px solid #cbd5e8;border-radius:14px;padding:1.4rem;overflow-wrap:anywhere}
+.sample{font-size:1.17rem;line-height:2}.sample img{display:inline-block;vertical-align:middle;margin:.3em .5em;max-width:100%}
+.target{min-height:7em}.target:focus{outline:2px solid #2262be}.target img{max-width:100%}.target:empty::before{content:"点击这里，然后按 Ctrl+V";color:#7786a4}
+footer{margin-top:2em;color:#62728b;font-size:.9rem}
+</style>
+<main>
+<header>NEKOCLIP　/　0.9.6</header>
+<h1>图文能按原顺序粘贴吗？</h1>
+<p>选中卡片内从「开头」到「结束」的内容，按 Ctrl+C。在 iPhone 备忘录的三个不同位置粘贴，无需重新复制。</p>
+<div class="sample"><b>开头 🍏</b><img alt="蓝底单杠" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAAA4CAIAAACNJ2r1AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAfklEQVR4nO3aQQ0AIRAEQVwg7hzgEHWcAvjwmCWpTQuY1HtbH1OHWnxB8QABAgQIUOEAvQD0bS4+rArQ2lx8GCBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIUDpAgAABAgQIECBAwbwBPxwgQIAAASocIEB3/VYB2JY5ImflAAAAAElFTkSuQmCC"><i>中间</i><img alt="绿底一杠与两杠交替" src="data:image/gif;base64,R0lGODlhYAA4APf/MRKHZWFhYf///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////wD/ACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFMgADACwAAAAAYAA4AIESh2VhYWH///8A/wAI3gABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkxADqFzJEqXLggEEyJwpM8DLmwBi0pxpE6dLnTsF9PR5EujOoURLGqWJNOnIpTydmoRaU6rSoFWtPsUqVOtWrE29dqTaVSxIsmHNakSr9iPbtmO5poVr8S3dtXLvbrSr9yLfvhX/Ap4oeHDEwoYfIk7ccDHjhY4fJ4ws+SDlyjDzYlaseXPjzp4hgw49eTRpy6ZPZwarWuHl0K89x948GzPL23Nb697Nu7fv38CDCx8YEAAh+QQFMgD/ACw6AAgACgAoAAAITgADCBxIMICAgwgPCkyYcCFDhQYfCnD4kCJDiw0jVtR4kWNGiRM9IsQ4UiREkCRPSkwZEqXJlitfspwps6bLmzFxbtTZkefHnEA3FiQYEAA7"><u>结束</u></div>
+<h2>回到 Windows 复测</h2>
+<p>再从手机复制这段图文，等电脑提示已登记后，在下面的空白处连续粘贴。可分别用记事本核对文字、用画图核对单张图片。</p>
+<div class="target" role="textbox" aria-label="粘贴验证区" contenteditable="true" spellcheck="false"></div>
+<p>绿图有两帧，白杠在一条和两条之间交替。若只有一帧，单独记录来源与目标应用。部分程序复制图片时只提供静态像素。</p>
+<footer>本页无脚本，图片内嵌。请只粘贴这份测试样本，关闭页面即可丢弃结果。</footer>
+</main></html>

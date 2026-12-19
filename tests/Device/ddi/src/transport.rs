@@ -11,7 +11,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
     task::{Context, Poll},
     time::Duration,
@@ -21,8 +21,67 @@ use tokio::{
     time::{Instant, sleep},
 };
 
+// 数字只表示写入本地通道的进度。服务确认仍由原有应答或独立状态核对决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UploadStage {
+    Writing(usize),
+    Confirming,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Upload {
+    offset: AtomicUsize,
+    sent: AtomicBool,
+}
+
+impl Upload {
+    pub(crate) fn written(&self, offset: usize) {
+        self.offset.fetch_max(offset, Relaxed);
+    }
+
+    pub(crate) fn submitted(&self) {
+        self.sent.store(true, Relaxed);
+    }
+
+    fn stage(&self) -> UploadStage {
+        if self.sent.load(Relaxed) {
+            UploadStage::Confirming
+        } else {
+            UploadStage::Writing(self.offset.load(Relaxed))
+        }
+    }
+
+    // 只在一次临时映像传输期间运行，慢速连接可继续。零进展、无确认和持续传输均有上限。
+    pub(crate) async fn supervise(
+        &self,
+        request: impl Future<Output = Check<()>>,
+        mut notify: impl FnMut(UploadStage),
+    ) -> Check<()> {
+        let mut request = std::pin::pin!(request);
+        let mut previous = self.stage();
+        let mut changed = Instant::now();
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut request => return result,
+                _ = sleep(Duration::from_secs(3)) => {
+                    let current = self.stage();
+                    if current != previous {
+                        previous = current;
+                        changed = Instant::now();
+                        notify(current);
+                    } else if changed.elapsed() >= Duration::from_secs(75) {
+                        return Err("映像通道持续无进展，开始复查手机");
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Stats {
+    upload: Upload,
     tx: AtomicUsize,
     rx: AtomicUsize,
     ends: AtomicUsize,
@@ -104,6 +163,10 @@ impl AsyncWrite for Meter {
         let result = Pin::new(&mut self.socket).poll_write(cx, data);
         if let Poll::Ready(Ok(n)) = result {
             let before = self.stats.tx.fetch_add(n, Relaxed);
+            // 只计实际大块写入，HTTP/2 保活和窗口应答不能让停滞的上传一直续期。
+            if n >= 1024 {
+                self.stats.upload.written(before + n);
+            }
             if (before + n) / (2 << 20) != before / (2 << 20) {
                 println!("映像通道本地累计写入 {} KiB", (before + n) / 1024);
             }
@@ -141,7 +204,7 @@ fn reply(value: plist::Value) -> Check<()> {
             println!("映像服务返回错误代码 {code}");
             Err("映像服务拒绝本次加载")
         }
-        // iOS 27.2.1 有时返回不带 error 的字典。它仅允许进入独立复查，
+        // 某些设备有时返回不带 error 的字典。它仅允许进入独立复查，
         // 绝不替代 check_after 对目标版本和服务握手的实机验证。
         None if !d.is_empty() && !d.contains_key("error") => {
             println!("应答没有数值状态，需重新连接手机核对登记版本和服务");
@@ -152,7 +215,11 @@ fn reply(value: plist::Value) -> Check<()> {
 }
 
 // 使用 idevice 的标准文件流实现。分开处理临时参数，并同时接收主通道和回复通道。
-async fn exchange(meter: Meter, req: CryptexInstallRequest) -> Check<()> {
+async fn exchange(
+    meter: Meter,
+    req: CryptexInstallRequest,
+    sent: tokio::sync::oneshot::Sender<()>,
+) -> Check<()> {
     let stats = meter.stats.clone();
     let mut client = RemoteXpcClient::new(meter)
         .await
@@ -211,6 +278,8 @@ async fn exchange(meter: Meter, req: CryptexInstallRequest) -> Check<()> {
             .await
             .map_err(|_| "开发者映像传输中断")?;
     }
+    stats.upload.submitted();
+    let _ = sent.send(());
     let result = client.recv_any().await.map_err(|e| {
         println!("映像回复错误 {} / {}", e.code(), e.sub_code());
         "手机未确认开发者映像状态"
@@ -218,32 +287,36 @@ async fn exchange(meter: Meter, req: CryptexInstallRequest) -> Check<()> {
     reply(result)
 }
 
-pub async fn submit(socket: IdeviceSocket, req: CryptexInstallRequest) -> Check<()> {
+pub(crate) async fn submit(
+    socket: IdeviceSocket,
+    req: CryptexInstallRequest,
+    sent: tokio::sync::oneshot::Sender<()>,
+    notify: impl FnMut(UploadStage),
+) -> Check<()> {
     let stats = Arc::new(Stats::default());
     let meter = Meter {
         socket,
         stats: stats.clone(),
         counts: Counts::default(),
     };
-    let mut attempt = Box::pin(exchange(meter, req));
-    let mut prev = (0, 0);
     let start = Instant::now();
-    let mut changed = start;
-    loop {
-        tokio::select! {
-            result=&mut attempt=>{
-                println!("映像传输与应答用时 {} 秒",start.elapsed().as_secs());
-                return result;
-            }
-            _=sleep(Duration::from_secs(15))=>{
-                let n=(stats.tx.load(Relaxed),stats.rx.load(Relaxed));
-                println!("手机有回复的文件流数 {}，主通道及回复通道数据帧数 {}",stats.accepted.load(Relaxed).count_ones(),stats.reply.load(Relaxed));
-                println!("映像通道 {} 秒，累计写入 {} 字节，收到 {} 字节，已发出 {} 个结束帧",start.elapsed().as_secs(),n.0,n.1,stats.ends.load(Relaxed));
-                if n!=prev{prev=n;changed=Instant::now();}
-                else if changed.elapsed()>=Duration::from_secs(75){return Err("映像通道持续无进展，开始复查手机");}
-            }
-        }
-    }
+    let result = stats
+        .upload
+        .supervise(exchange(meter, req, sent), notify)
+        .await;
+    println!(
+        "映像传输与应答用时 {} 秒，累计写入 {} 字节，收到 {} 字节，已发出 {} 个结束帧",
+        start.elapsed().as_secs(),
+        stats.tx.load(Relaxed),
+        stats.rx.load(Relaxed),
+        stats.ends.load(Relaxed)
+    );
+    println!(
+        "手机有回复的文件流数 {}，主通道及回复通道数据帧数 {}",
+        stats.accepted.load(Relaxed).count_ones(),
+        stats.reply.load(Relaxed)
+    );
+    result
 }
 
 // 上游 do_handshake() 完成只说明本端已写出。另等对端的 SETTINGS 并应答，再等它确认本端设置。
@@ -307,6 +380,69 @@ async fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 用内存通道收紧流量窗口，核对每个分片和结束标记。无需手机，也不读取真实剪贴板。
+    #[tokio::test]
+    async fn file_stream_matches_bytes_across_windows_without_second_payload() {
+        const N: usize = 17 * 1024 * 1024 + 713;
+        let mut data = vec![0x59; N];
+        for (i, byte) in data.iter_mut().step_by(997).enumerate() {
+            *byte = i as u8;
+        }
+        let (link, mut reader) = tokio::io::duplex(32 * 1024);
+        let sender = async {
+            let mut client = RemoteXpcClient::new(link).await.unwrap();
+            client.send_file_transfer(1, &data).await.unwrap();
+        };
+        let verifier = async {
+            let mut magic = [0u8; 24];
+            reader.read_exact(&mut magic).await.unwrap();
+            assert_eq!(&magic, b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+            let (mut opened, mut preamble) = (false, false);
+            let (mut count, mut offset, mut grant) = (0, 0, 0u32);
+            let mut frame = vec![0; 16 * 1024];
+            loop {
+                let mut head = [0u8; 9];
+                reader.read_exact(&mut head).await.unwrap();
+                let len = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
+                assert_eq!(head[5..], 5u32.to_be_bytes());
+                reader.read_exact(&mut frame[..len]).await.unwrap();
+                match (head[3], head[4], len) {
+                    (1, 4, 0) if !opened => opened = true,
+                    (0, 0, 1..) if opened && !preamble => preamble = true,
+                    (0, 0, 1..) if preamble => {
+                        assert_eq!(&frame[..len], &data[offset..offset + len]);
+                        offset += len;
+                        count += 1;
+                        if count == 1 {
+                            // 明确制造背压，便于在单项测试进程中测量峰值。
+                            sleep(Duration::from_millis(100)).await;
+                        }
+                    }
+                    (0, 1, 0) if preamble => break,
+                    _ => panic!("出现意外的文件流帧"),
+                }
+                grant += len as u32;
+                if grant >= 32 * 1024 && offset < N - 16384 {
+                    for stream in [0u8, 5u8] {
+                        reader
+                            .write_all(&[0, 0, 4, 8, 0, 0, 0, 0, stream])
+                            .await
+                            .unwrap();
+                        reader.write_u32(grant).await.unwrap();
+                    }
+                    grant = 0;
+                }
+            }
+            assert_eq!(offset, N);
+            assert_eq!(count, N.div_ceil(16384));
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(sender, verifier)
+        })
+        .await
+        .expect("内存文件流没有按期完成");
+    }
+
     #[test]
     fn count_only_own_control_headers() {
         let mut frame = vec![0, 0, 0, 4, 0, 0, 0, 0, 0];

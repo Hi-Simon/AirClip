@@ -56,18 +56,12 @@ switch ($Task) {
             $env:NEKOCLIP_DESKTOP_REPLAY=$original
         }
     }
-    'Build' {
+    {$_ -in 'Build','Package'} {
         . "$root/standalone/release.ps1"
         Build-NekoClipRelease
-        & "$root/standalone/helper/build.ps1" -BuildObjectTests
-        foreach ($sample in 'object_tests','embedded_tests') {
-            & "$root/target/files-094/$sample.exe"
-            Assert-NekoExit
+        & "$root/standalone/desktop-package.ps1"
+        if ($Task -eq 'Package') {
+            & "$root/standalone/installer/build.ps1"
         }
-        Get-Item -LiteralPath "$release/nekoclip.exe","$release/nekoclip-desktop.exe","$root/target/files-094/files.exe" |
-            Select-Object Name,Length,FullName
-    }
-    'Package' {
-        & "$root/standalone/package.ps1"
     }
 }

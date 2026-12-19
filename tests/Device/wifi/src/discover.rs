@@ -41,7 +41,8 @@ pub async fn find(lan: Lan, record: &Record) -> Check<Vec<SocketAddr>> {
     let events = mdns.0.browse(TYPE).map_err(|_| "无法启动本机无线发现")?;
     let mut matching = false;
     let mut addresses = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // 未收到匹配广播时由外层做有上限的退避，避免反复维持整段发现窗口。
+    let deadline = Instant::now() + Duration::from_secs(7);
     let mut until = deadline;
     while let Ok(Ok(event)) = timeout(
         until.saturating_duration_since(Instant::now()),
@@ -71,8 +72,14 @@ pub async fn find(lan: Lan, record: &Record) -> Check<Vec<SocketAddr>> {
                 addresses.push(address);
             }
         }
-        if !addresses.is_empty() && until == deadline {
-            until = deadline.min(Instant::now() + Duration::from_millis(450));
+        // 同时拿到两族地址时立即建立连接。只有 IPv6 时短暂等待优先使用的 IPv4。
+        if !addresses.is_empty() {
+            let v4 = addresses.iter().any(SocketAddr::is_ipv4);
+            if v4 && addresses.iter().any(SocketAddr::is_ipv6) {
+                break;
+            }
+            let grace = if v4 { 70 } else { 240 };
+            until = until.min(Instant::now() + Duration::from_millis(grace));
         }
     }
     let _ = mdns.0.stop_browse(TYPE);

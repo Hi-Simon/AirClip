@@ -23,8 +23,8 @@ struct Digest {
     BCRYPT_ALG_HANDLE alg{};
     BCRYPT_HASH_HANDLE value{};
     Digest(){
-        if(BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)))
-            BCryptCreateHash(alg,&value,nullptr,0,nullptr,0,0);
+        if(!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0))){alg=nullptr;return;}
+        if(!BCRYPT_SUCCESS(BCryptCreateHash(alg,&value,nullptr,0,nullptr,0,0)))value=nullptr;
     }
     ~Digest(){if(value)BCryptDestroyHash(value);if(alg)BCryptCloseAlgorithmProvider(alg,0);}
     Digest(const Digest&)=delete;
@@ -132,7 +132,8 @@ struct Content{
     }
 };
 struct Scratch{
-    std::unique_ptr<BYTE[]> data{new(std::nothrow)BYTE[blockSize]};
+    std::unique_ptr<BYTE[]> data;
+    explicit Scratch(bool needed=true):data(needed?new(std::nothrow)BYTE[blockSize]:nullptr){}
     ~Scratch(){if(data)SecureZeroMemory(data.get(),blockSize);}
 };
 }

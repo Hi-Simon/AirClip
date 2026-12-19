@@ -29,15 +29,20 @@
 
 namespace nc {
 // 本机两种运行方式共用同一段交付协议，系统剪贴板的登记操作只由调用者实现。
-template<class Target>
-void serve(Channel& c){
-    BYTE hello[12]{};
-    if(!c.transfer(false,hello,sizeof(hello),GetTickCount64()+1800))return;
+bool receiveRequest(Channel& c,BYTE (&hello)[12]){
+    if(!c.transfer(false,hello,sizeof(hello),GetTickCount64()+1800))return false;
     if(!memcmp(hello,"NCT2",4)&&!load32(hello+4)&&!load32(hello+8)){
         BYTE ack='P',closed{};
         if(c.transfer(true,&ack,1,GetTickCount64()+500))c.transfer(false,&closed,1,GetTickCount64()+300);
-        return;
+        return false;
     }
+#ifdef NC_ONLY_PDF71_TEST
+    if(!memcmp(hello,"NCW2",4)&&!load32(hello+4)&&!load32(hello+8))return true;
+#endif
+    return (!memcmp(hello,"NCS2",4)||!memcmp(hello,"NCP2",4))&&load32(hello+4);
+}
+template<class Target>
+void serveRequest(Channel& c,BYTE (&hello)[12]){
     DWORD expected=load32(hello+4),count=load32(hello+8);
     if(!expected||!unlocked())return;
     if(!memcmp(hello,"NCS2",4) && !count){
@@ -53,7 +58,7 @@ void serve(Channel& c){
     if(!target.ready())return;
     auto source=Microsoft::WRL::Make<Source>();
     if(!source||!source->init(c)||!c.arm())return;
-    c.until=GetTickCount64()+lifeMs;
+
     // OLE 没有原子式条件发布。精确检查最后一个已知版本，忙时丢弃，不对新版重试。
     if(!c.active() || WaitForSingleObject(c.ready.h,0)!=WAIT_TIMEOUT ||
        !target.publish(expected,source.Get())){
@@ -75,5 +80,10 @@ void serve(Channel& c){
             c.transfer(false,&close,1,GetTickCount64()+300);
         }
     }
+}
+template<class Target>
+void serve(Channel& c){
+    BYTE hello[12]{};
+    if(receiveRequest(c,hello))serveRequest<Target>(c,hello);
 }
 }

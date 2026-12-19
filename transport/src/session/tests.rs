@@ -251,6 +251,36 @@ async fn lock_restarts_both_baselines() {
 }
 
 #[tokio::test]
+async fn twenty_lock_cycles_suppress_offline_copies_and_resume_each_direction() {
+    let (mut s, mut p) = setup();
+    s.step(&mut p, false).await.unwrap();
+    for cycle in 0..20 {
+        let before = (p.reads, p.bodies, p.written);
+        p.locked = true;
+        p.revision += 1;
+        p.text = "锁屏时不得补发".to_owned();
+        s.step(&mut p, true).await.unwrap();
+        s.step(&mut p, false).await.unwrap();
+        assert_eq!((p.reads, p.bodies, p.written), before);
+        p.locked = false;
+        s.step(&mut p, true).await.unwrap();
+        assert_eq!((p.bodies, p.written), (before.1, before.2));
+        DESKTOP.with_borrow(|pc| assert_eq!(pc.pasted.len(), cycle));
+        p.revision += 1;
+        p.text = format!("解锁后的手机 {cycle}");
+        s.step(&mut p, false).await.unwrap();
+        DESKTOP.with_borrow_mut(|pc| {
+            assert_eq!(pc.pasted.last(), Some(&p.text));
+            pc.offer = format!("解锁后的电脑 {cycle}");
+        });
+        s.step(&mut p, true).await.unwrap();
+        assert_eq!(p.text, format!("解锁后的电脑 {cycle}"));
+        assert_eq!(p.written, cycle + 1);
+    }
+    DESKTOP.with_borrow(|pc| assert_eq!(pc.pasted.len(), 20));
+}
+
+#[tokio::test]
 async fn refuses_stale_phone_or_stale_local() {
     let (mut s, mut p) = setup();
     p.race = true;

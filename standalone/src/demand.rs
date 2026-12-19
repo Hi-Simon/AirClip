@@ -15,7 +15,7 @@ use std::{
 pub(crate) const WAIT: Duration = Duration::from_secs(25);
 #[cfg(test)]
 pub(crate) const WAIT: Duration = Duration::from_millis(2200);
-const LIFETIME: Duration = Duration::from_secs(120);
+const UNCONFIRMED: Duration = Duration::from_secs(120);
 pub static PENDING: Slot = Slot::new();
 use crate::rich::{Choice, TARGETS, Target};
 pub static TEXTS: [Slot<Choice>; 3] = [const { Slot::new() }; 3];
@@ -45,10 +45,11 @@ struct Key {
 struct Entry<T> {
     key: Key,
     offer: T,
-    born: Instant,
+    confirmed: Instant,
     attempts: u8,
     job: Option<Job<T>>,
     waiting: bool,
+    skip_preview: bool,
 }
 struct State<T> {
     next: u64,
@@ -70,7 +71,7 @@ pub struct Request<'a, T: Copy + PartialEq = Offer> {
 }
 impl<T> Entry<T> {
     fn live(&self) -> bool {
-        self.born.elapsed() < LIFETIME
+        self.confirmed.elapsed() < UNCONFIRMED
     }
 }
 impl<T: Copy + PartialEq> Slot<T> {
@@ -86,10 +87,11 @@ impl<T: Copy + PartialEq> Slot<T> {
         s.entry = Some(Entry {
             key: Key { owner, id: s.next },
             offer,
-            born: Instant::now(),
+            confirmed: Instant::now(),
             attempts: 0,
             job: None,
             waiting: false,
+            skip_preview: false,
         });
     }
     pub fn cancel(&self, owner: usize) {
@@ -100,17 +102,27 @@ impl<T: Copy + PartialEq> Slot<T> {
     }
     pub fn invalidate(&self, current: Option<T>) {
         let mut s = self.0.lock().unwrap();
-        if s.entry
-            .as_ref()
-            .is_some_and(|p| Some(p.offer) != current || !p.live())
-        {
-            s.entry = None
+        if let Some(p) = s.entry.as_mut() {
+            // 已解锁会话持续确认的同一代可一直粘贴。停用、锁屏和新的复制仍立即撤销。
+            if Some(p.offer) == current && p.live() {
+                p.confirmed = Instant::now();
+            } else {
+                s.entry = None;
+            }
         }
     }
     pub fn request(&self, owner: usize) -> Option<Request<'_, T>> {
+        self.request_format(owner, false)
+    }
+    pub fn request_format(&self, owner: usize, preview: bool) -> Option<Request<'_, T>> {
         let mut s = self.0.lock().unwrap();
         let e = s.entry.as_mut()?;
-        if e.key.owner != owner || e.waiting || !e.live() || e.attempts >= 2 {
+        if e.key.owner != owner
+            || (preview && e.skip_preview)
+            || e.waiting
+            || !e.live()
+            || e.attempts >= 2
+        {
             return None;
         }
         // 同一剪贴板代次允许一次失败重试，但上一份迟到的回复绝不可用。
@@ -202,6 +214,25 @@ impl<T: Copy + PartialEq> Request<'_, T> {
             }
         }
         None
+    }
+    pub fn unsupported_preview(self) {
+        // 本机缺少解码器时不再为同一版本重复尝试位图，但原始格式必须保留。
+        {
+            let mut state = self.slot.0.lock().unwrap();
+            if let Some(e) = state.entry.as_mut().filter(|e| e.key == self.key) {
+                e.skip_preview = true;
+            }
+        }
+        self.next_format()
+    }
+    pub fn next_format(self) {
+        // 已成功交给系统的格式永久由 Windows 保存到下一次复制。
+        // 重置的是另一格式的失败次数，旧任务的迟到回复仍因 key 改变而无效。
+        let mut state = self.slot.0.lock().unwrap();
+        if let Some(e) = state.entry.as_mut().filter(|e| e.key == self.key) {
+            e.attempts = 0;
+        }
+        drop(state);
     }
     pub fn complete(self) {
         self.slot.finish(self.key, true)
@@ -299,6 +330,49 @@ mod tests {
         std::println!("100000 次替换复用一个 {} 字节结构，最后一代只取一次", bytes);
     }
     #[test]
+    fn one_image_can_supply_multiple_native_formats_and_a_preview() {
+        let slot = Slot::new();
+        slot.arm(9, offer(1));
+        for _ in 0..6 {
+            let req = slot.request(9).unwrap();
+            let job = slot.claim().unwrap();
+            assert!(job.answer(&slot, blob()));
+            assert!(req.ready().is_some());
+            req.next_format();
+        }
+        slot.cancel(9);
+        assert!(!slot.armed(9));
+    }
+    #[test]
+    fn preview_failure_does_not_discard_native_format() {
+        let slot = Slot::new();
+        slot.arm(7, offer(1));
+        let req = slot.request_format(7, true).unwrap();
+        req.unsupported_preview();
+        assert!(slot.request_format(7, true).is_none());
+        let req = slot.request(7).unwrap();
+        assert!(slot.claim().unwrap().answer(&slot, blob()));
+        assert!(req.ready().is_some());
+        req.next_format();
+        assert!(slot.request_format(7, true).is_none());
+        slot.arm(7, offer(2));
+        assert!(slot.request_format(7, true).is_some());
+    }
+    #[test]
+    fn confirmed_offer_stays_available_without_holding_content() {
+        let slot = Slot::new();
+        slot.arm(5, offer(88));
+        for _ in 0..5 {
+            slot.0.lock().unwrap().entry.as_mut().unwrap().confirmed =
+                Instant::now() - Duration::from_secs(90);
+            slot.invalidate(Some(offer(88)));
+        }
+        assert!(slot.armed(5));
+        let request = slot.request(5).unwrap();
+        slot.invalidate(Some(offer(89)));
+        assert!(!request.live());
+    }
+    #[test]
     fn stale_timeout_cancel_and_bounded_retries() {
         let slot = Slot::new();
         slot.arm(1, offer(3));
@@ -319,7 +393,7 @@ mod tests {
         slot.cancel(1);
         assert!(!req.live() && req.wait(|| true).is_none());
         slot.arm(1, offer(8));
-        slot.0.lock().unwrap().entry.as_mut().unwrap().born = Instant::now() - LIFETIME;
+        slot.0.lock().unwrap().entry.as_mut().unwrap().confirmed = Instant::now() - UNCONFIRMED;
         assert!(slot.request(1).is_none());
     }
 }

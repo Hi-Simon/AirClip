@@ -5,22 +5,38 @@
 param([switch]$VerifyOnly)
 . "$PSScriptRoot/../scripts/env.ps1"
 $ErrorActionPreference='Stop'
-$version=(Get-Content -LiteralPath "$PSScriptRoot/plugin.json" -Raw |ConvertFrom-Json).version
-if($version -cne '0.9.4'){throw '请先同步发行版本'}
+. "$PSScriptRoot/release.ps1"
+$version=$desktopVersion
 $dist=Join-Path $root 'dist'
 $dir=Join-Path $dist "NekoClip-$version-Desktop-Auto"
 $out=Join-Path $dist "NekoClip-$version-Desktop-x64.zip"
-. "$PSScriptRoot/release.ps1"
 $original=Join-Path $release 'nekoclip-desktop.exe'
 $inputFiles=[ordered]@{
     'NekoClipDesktop.exe'=$original
     '请先阅读.txt'="$PSScriptRoot/START.txt"
     'LICENSE'="$root/LICENSE"
+    'licenses/LINKING-EXCEPTION.txt'="$root/LINKING-EXCEPTION.txt"
     'NOTICE.txt'="$PSScriptRoot/NOTICE.txt"
-    'LINKING-EXCEPTION.txt'="$root/LINKING-EXCEPTION.txt"
     'licenses/idevice.txt'="$root/licenses/device/idevice.txt"
-    'licenses/dependencies.txt'="$root/licenses/DEVICE_DEPENDENCIES.txt"
+    'licenses/dependencies.txt'="$root/licenses/DESKTOP_DEPENDENCIES.txt"
 }
+# 构建及复核时精确比对当前 Windows 目标的直接和传递依赖，防止遗漏新增编解码库。
+$manifest=Join-Path $PSScriptRoot 'Cargo.toml'
+$tree=cargo tree --manifest-path $manifest --locked --offline --target $triple --edges normal --prefix none --format '{p}'
+Assert-NekoExit
+$covered=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach($line in [IO.File]::ReadLines($inputFiles['licenses/dependencies.txt'])){
+    if($line -match '^([^ ]+) ([^ ]+) \| .+ \| https://crates\.io/crates/'){
+        if(!$covered.Add("$($Matches[1]) $($Matches[2])")){throw '依赖声明有重复项'}
+    }
+}
+$expected=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach($pkg in $tree) {
+    if($pkg -match '^nekoclip-standalone '){continue}
+    if($pkg -notmatch '^([^ ]+) v([^ ]+)'){throw '依赖标识异常'}
+    $null=$expected.Add("$($Matches[1]) $($Matches[2])")
+}
+if(!$expected.Count -or !$covered.SetEquals($expected)){throw '桌面版依赖声明过期，请按开发说明重新生成'}
 if((Get-Item -LiteralPath $original -Force).Length -gt 5000000){throw '独立版 EXE 超过 5 MB'}
 if(!$VerifyOnly){$null=[IO.Directory]::CreateDirectory($dist)}
 function Assert-NekoFolder([string]$Place){

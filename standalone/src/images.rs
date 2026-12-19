@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! 配对后按需准备映像。两个入口使用同一逻辑，缓存位于各自的用户数据目录。
-mod https;
+pub(crate) mod https;
 use crate::{
     Fault, Result,
     binding::Scope,

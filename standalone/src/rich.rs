@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! 公开文本表示。对混合私有标记默认拒绝，备忘录伴随数据只认名字、从不索取。
+//! 公开文本表示。对混合私有标记默认拒绝，仅允许为备忘录可见图位匹配同项网页归档。
 use crate::{pixels::Bytes, resource::DATA};
 use idevice::core_device::{GENERAL_PASTEBOARD, PasteboardPayload as Payload, PasteboardSnapshot};
 use zeroize::Zeroizing;
@@ -73,7 +73,9 @@ pub struct Offer {
     plain: Option<Representation>,
     html: Option<Representation>,
     rtf: Option<Representation>,
+    archive: Option<Representation>,
     extra: bool,
+    composition: Option<u64>,
 }
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 pub struct Choice {
@@ -81,7 +83,34 @@ pub struct Choice {
     pub target: Target,
     pub source: Representation,
 }
+impl Choice {
+    // 仅目标真正索取 HTML 时才允许再次核对同一代的内嵌资源。
+    pub fn archive(self) -> Option<Representation> {
+        if self.target == Target::Html && self.source.uti == HTML {
+            self.offer.archive
+        } else {
+            None
+        }
+    }
+}
 impl Offer {
+    pub fn composite(revision: i64, key: u64) -> Self {
+        Self {
+            revision,
+            plain: Some(Representation {
+                uti: UTF8,
+                size: None,
+            }),
+            html: Some(Representation {
+                uti: HTML,
+                size: None,
+            }),
+            rtf: None,
+            archive: None,
+            extra: true,
+            composition: Some(key),
+        }
+    }
     pub fn choice(self, target: Target) -> Option<Choice> {
         let source = match target {
             Target::Plain => self.plain.or(self.html).or(self.rtf),
@@ -121,10 +150,11 @@ pub fn inspect(s: &PasteboardSnapshot) -> Option<Offer> {
         plain: None,
         html: None,
         rtf: None,
+        archive: None,
         extra: false,
+        composition: None,
     };
-    // 备忘录可伴随发布网页归档、RTFD、旧粘贴板别名。只承认这些类型的存在，
-    // 从不发起对附属项的 RESOLVE，也不打开归档或查找其中的资源。
+    // 私有笔记、Markdown、RTFD、旧粘贴板别名均不取正文。网页归档须另行匹配。
     let notes = item.types.iter().any(|s| s.eq_ignore_ascii_case(NOTES));
     if item.data.len() > item.types.len()
         || item.data.iter().enumerate().any(|(i, d)| {
@@ -199,8 +229,23 @@ pub fn inspect(s: &PasteboardSnapshot) -> Option<Offer> {
     {
         return None;
     }
+    if out.html.is_some()
+        && item.types.iter().any(|s| s == NOTES)
+        && let Some(Payload::Promised { size }) = item
+            .data
+            .iter()
+            .find(|d| d.uti == WEB_ARCHIVE)
+            .map(|d| &d.payload)
+        && size.is_none_or(|n| n > 0 && n as u64 <= DATA as u64)
+    {
+        out.archive = Some(Representation {
+            uti: WEB_ARCHIVE,
+            size: size.map(|n| n as usize),
+        });
+    }
     out.choice(Target::Plain).map(|_| out)
 }
+const WEB_ARCHIVE: &str = "com.apple.webarchive";
 const NOTES: &str = "com.apple.notes.richtext";
 const NOTES_MARKDOWN: &str = "net.daringfireball.markdown";
 // iOS 旧粘贴板标签也可能经 UTType 转成动态 UTI。只按完整标签相等判断，
@@ -236,7 +281,7 @@ fn sidecar(t: &str, notes: bool, types: &[String]) -> bool {
             && (matches!(t, IOS_PASTE | IOS_PASTE_DATA | WEB_PASTE)
                 || [
                     "iOS rich content paste pasteboard type",
-                    "com.apple.webarchive",
+                    WEB_ARCHIVE,
                     "com.apple.uikit.attributedstring",
                     "Apple Web Archive pasteboard type",
                     "com.apple.rtfd",
@@ -333,6 +378,13 @@ pub fn skipped_note(s: &PasteboardSnapshot) -> Option<Skipped> {
         .any(|n| has(n))
     {
         return None;
+    }
+    // 在备忘录中单独复制 ZIP，实机会只公布这一个私有类型。
+    // 它也能代表其他笔记对象。未见公开表示时既不猜文件类型，也不请求笔记正文。
+    if item.index == 0 && matches!(item.types.as_slice(), [ty] if ty == NOTES) {
+        return Some(Skipped::reason(
+            "备忘录只提供了内部格式，已跳过。可在备忘录中直接共享附件。",
+        ));
     }
     if !(has(HTML) || has(RTF) || PLACES.iter().any(|v| has(v))) {
         return Some(Skipped::reason("备忘录没有可单独提取的公开文字"));
@@ -431,16 +483,23 @@ fn utf8(uti: &str, mut bytes: Bytes) -> Option<Bytes> {
     let s = std::str::from_utf8(&bytes).ok()?;
     (!s.is_empty() && s.len() <= DATA && !s.contains('\0')).then_some(bytes)
 }
-// 对每个已登记格式仅在 Windows 实际取用时转换一次。
-pub fn prepare(c: Choice, data: Bytes) -> Option<Bytes> {
+fn decoded(c: Choice, data: Bytes) -> Option<Bytes> {
     if data.is_empty() || c.source.size.is_some_and(|n| n != data.len()) {
         return None;
     }
-    let data = if c.source.uti == HTML {
-        utf8(HTML, data)?
+    if c.source.uti == HTML {
+        utf8(HTML, data)
     } else {
-        data
-    };
+        Some(data)
+    }
+}
+pub(crate) fn notes_html(c: Choice, data: Bytes) -> Option<Bytes> {
+    c.archive()?;
+    decoded(c, data)
+}
+// 对每个已登记格式仅在 Windows 实际取用时转换一次。
+pub fn prepare(c: Choice, data: Bytes) -> Option<Bytes> {
+    let data = decoded(c, data)?;
     match (c.target, c.source.uti) {
         (Target::Html, HTML) => crate::markup::html(&data, false),
         (Target::Rtf, RTF) => crate::markup::rtf(data),
@@ -480,6 +539,46 @@ mod tests {
         assert!(!matches_broker(&a, &body));
         assert!(matches_broker(&"ab".repeat(32768), &"ab".repeat(80000)));
         assert!(!matches_broker("abc", "abcde") && !matches_broker("", &body));
+    }
+    #[test]
+    fn notes_archive_must_be_explicit_paired_and_requested_as_html() {
+        let mut phone = sample(&[
+            NOTES,
+            UTF8,
+            HTML,
+            WEB_ARCHIVE,
+            NOTES_MARKDOWN,
+            "com.apple.flat-rtfd",
+        ]);
+        let get = |s: &PasteboardSnapshot| inspect(s)?.choice(Target::Html)?.archive();
+        let selected = inspect(&phone).unwrap();
+        assert_eq!(get(&phone).unwrap().uti, WEB_ARCHIVE);
+        assert!(selected.choice(Target::Plain).unwrap().archive().is_none());
+        assert!(selected.choice(Target::Rtf).is_none());
+        let a = selected.choice(Target::Html).unwrap();
+        assert!(notes_html(a, Bytes::default()).is_none());
+        assert_eq!(
+            &*notes_html(a, Bytes::new(vec![255, 254, 65, 0])).unwrap(),
+            b"A"
+        );
+        for n in [-1, 0, DATA as i64 + 1] {
+            phone.items[0].data[3].payload = Payload::Promised { size: Some(n) };
+            assert!(get(&phone).is_none());
+        }
+        phone.items[0].data.remove(3);
+        assert!(get(&phone).is_none());
+        for f in [
+            vec![NOTES, UTF8, WEB_ARCHIVE],
+            vec![NOTES, HTML, "COM.APPLE.WEBARCHIVE"],
+            vec!["COM.APPLE.NOTES.RICHTEXT", HTML, WEB_ARCHIVE],
+            vec![NOTES, HTML, "Apple Web Archive pasteboard type"],
+            vec![NOTES, HTML, WEB_ARCHIVE, "public.file-url"],
+            vec![NOTES, HTML, WEB_ARCHIVE, "org.nspasteboard.ConcealedType"],
+            vec![NOTES, HTML, WEB_ARCHIVE, WEB_ARCHIVE],
+            vec![HTML, WEB_ARCHIVE],
+        ] {
+            assert!(get(&sample(&f)).is_none());
+        }
     }
     #[test]
     fn notes_markdown_never_becomes_a_source() {
@@ -550,6 +649,23 @@ mod tests {
         assert!(inspect(&unsafe_item).is_none());
     }
 
+    #[test]
+    fn notes_private_attachment_has_an_explanation_and_no_read_path() {
+        let item = sample(&[NOTES]);
+        assert!(inspect(&item).is_none());
+        assert!(crate::mixed::inspect(&item).is_none());
+        assert!(crate::media::inspect(&item).is_none());
+        assert!(crate::document::batch(&item).is_none());
+        let skip = skipped_note(&item).unwrap();
+        assert!(skip.reason.contains("内部格式"));
+        assert!(skip.system_type.is_none());
+        assert!(!skip.reason.contains("ZIP"));
+        let public = sample(&[NOTES, "public.zip-archive"]);
+        assert_eq!(
+            crate::document::batch(&public).unwrap().source(0),
+            Some((0, "public.zip-archive"))
+        );
+    }
     #[test]
     fn notes_only_resolves_explicit_text_types() {
         assert_eq!(

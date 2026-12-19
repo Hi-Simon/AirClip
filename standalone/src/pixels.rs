@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! 可控的单帧图片。只接收内存中的 PNG/JPEG 与明确的 24/32 位 DIB。
-//! 重建像素后编码，剪贴板中的源路径、EXIF、ICC 及 GPS 不随之复制。
+//! 延迟渲染普通位图和 GIF/HEIF 首帧。动图、HEIC 和 HEIF 原始表示另行提供。
+//! 普通 PNG/JPEG 发送重建像素，原始表示可包含元数据。
 use zeroize::{Zeroize, Zeroizing};
 pub const MAX_WIRE: usize = crate::resource::DATA;
 const HEADER: usize = 124;
@@ -54,7 +54,6 @@ unsafe extern "C" {
         w: *mut u32,
         h: *mut u32,
     ) -> i32;
-    fn nc_encode(src: *mut u8, len: u32, w: u32, h: u32, out: *mut u8, cap: u32) -> u32;
 }
 fn extent(w: usize, h: usize) -> Option<usize> {
     if w == 0 || h == 0 || w > i32::MAX as usize || h > i32::MAX as usize {
@@ -103,56 +102,181 @@ fn write_header(b: &mut [u8], w: usize, h: usize) {
     }
     put(b, 108, 4);
 }
-// PNG 的 HGLOBAL 可有尾部填充，忽略 IEND 之后的字节，拒绝动画和过大的元数据。
+// PNG 的 HGLOBAL 允许尾部填充。限制结构与必要块校验，像素解码仍由 WIC 逐帧判断。
 fn png_length(b: &[u8]) -> Option<usize> {
     if !b.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
         return None;
     }
     let mut pos = 8usize;
+    let (mut seen, mut has_pixels, mut ended, mut palette) = (false, false, false, false);
     while pos < b.len() {
         let n = u32::from_be_bytes(b.get(pos..pos + 4)?.try_into().ok()?) as usize;
-        let kind = b.get(pos + 4..pos + 8)?;
+        let start = pos + 4;
+        let kind = b.get(start..start + 4)?;
         pos = pos.checked_add(n + 12)?;
-        if pos > b.len() || pos > MAX_WIRE {
+        if pos > b.len() || pos > MAX_WIRE || !kind.iter().all(u8::is_ascii_alphabetic) {
+            return None;
+        }
+        if kind[0].is_ascii_uppercase()
+            && crc32fast::hash(&b[start..pos - 4]).to_be_bytes() != b[pos - 4..pos]
+        {
             return None;
         }
         match kind {
-            b"IEND" => return (n == 0).then_some(pos),
+            b"IHDR" if pos == 33 => (),
+            b"PLTE" if !seen && !palette && (3..=768).contains(&n) && n.is_multiple_of(3) => {
+                palette = true
+            }
+            b"IDAT" if !ended => {
+                seen = true;
+                has_pixels |= n != 0;
+            }
+            b"IEND" => return (has_pixels && n == 0).then_some(pos),
             b"acTL" | b"fcTL" | b"fdAT" => return None,
-            _ => (),
+            _ if kind[0].is_ascii_uppercase() => return None,
+            _ => ended |= seen,
         }
     }
     None
 }
 /// 在受限的内存流中解码为宽度固定的 BGRA。两次调用均校验边界。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    Png = 0,
+    Jpeg = 1,
+    Gif = 2,
+    Heif = 3,
+}
+fn gif_length(b: &[u8]) -> Option<usize> {
+    if !matches!(b.get(..6)?, b"GIF89a" | b"GIF87a") || b.len() < 14 {
+        return None;
+    }
+    let word = |at| Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize);
+    let table = |f: u8| if f & 128 != 0 { 6usize << (f & 7) } else { 0 };
+    let (w, h) = (word(6)?, word(8)?);
+    extent(w, h)?;
+    let mut pos = 13 + table(b[10]);
+    let mut seen = false;
+    loop {
+        match *b.get(pos)? {
+            0x21 => {
+                b.get(pos + 1)?;
+                pos += 2;
+            }
+            0x2c => {
+                let frame = b.get(pos + 1..pos + 10)?;
+                let (fw, fh) = (word(pos + 5)?, word(pos + 7)?);
+                if fw == 0 || fh == 0 || word(pos + 1)? + fw > w || word(pos + 3)? + fh > h {
+                    return None;
+                }
+                pos += 10 + table(frame[8]);
+                if !(2..=8).contains(b.get(pos)?) || *b.get(pos + 1)? == 0 {
+                    return None;
+                }
+                pos += 1;
+                seen = true;
+            }
+            0x3b if seen && b[pos + 1..].iter().all(|n| *n == 0) => return Some(pos + 1),
+            _ => return None,
+        }
+        loop {
+            let n = *b.get(pos)? as usize;
+            pos += 1 + n;
+            if n == 0 {
+                break;
+            }
+        }
+    }
+}
+fn heif_length(b: &[u8]) -> Option<usize> {
+    let mut pos = 0;
+    let (mut meta, mut mdat) = (false, false);
+    while pos < b.len() {
+        let rest = &b[pos..];
+        if rest.len() <= 15 && rest.iter().all(|n| *n == 0) {
+            break;
+        }
+        let mut n = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        let label = rest.get(4..8)?;
+        let mut head = 8;
+        if n == 1 {
+            n = u64::from_be_bytes(rest.get(8..16)?.try_into().ok()?)
+                .try_into()
+                .ok()?;
+            head = 16;
+        } else if n == 0 {
+            n = rest.len();
+        }
+        let payload = rest.get(head..n)?;
+        if pos == 0 {
+            if label != b"ftyp"
+                || payload.len() < 8
+                || !payload.len().is_multiple_of(4)
+                || !payload.as_chunks::<4>().0.iter().enumerate().any(|(i, v)| {
+                    i != 1 && matches!(v, b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1")
+                })
+            {
+                return None;
+            }
+        } else if label == b"meta" {
+            meta = payload.len() > 4;
+        } else if label == b"mdat" {
+            mdat = !payload.is_empty();
+        }
+        pos += n;
+    }
+    (meta && mdat).then_some(pos)
+}
+pub fn encoded_length(b: &[u8], codec: Codec) -> Option<usize> {
+    if b.is_empty() || b.len() > MAX_WIRE {
+        return None;
+    }
+    match codec {
+        Codec::Png => png_length(b),
+        Codec::Jpeg => {
+            (b.starts_with(&[0xff, 0xd8, 0xff]) && b.ends_with(&[0xff, 0xd9])).then_some(b.len())
+        }
+        Codec::Gif => gif_length(b),
+        Codec::Heif => heif_length(b),
+    }
+}
 pub struct Decoder<'a> {
     input: &'a [u8],
-    jpeg: bool,
+    codec: Codec,
     w: u32,
     h: u32,
     pub len: usize,
 }
 impl<'a> Decoder<'a> {
     pub fn new(input: &'a [u8], jpeg: bool) -> Option<Self> {
-        if input.is_empty() || input.len() > MAX_WIRE {
-            return None;
-        }
-        let len = if jpeg {
-            if !input.starts_with(&[0xff, 0xd8, 0xff]) || !input.ends_with(&[0xff, 0xd9]) {
-                return None;
-            }
-            input.len()
-        } else {
-            png_length(input)?
-        };
+        Self::with_codec(input, if jpeg { Codec::Jpeg } else { Codec::Png })
+    }
+    pub fn with_codec(input: &'a [u8], codec: Codec) -> Option<Self> {
+        let len = encoded_length(input, codec)?;
         CodecSession::ensure();
+        // 已核对 PNG 头与块边界。常见小图由固定的 IHDR 读取尺寸，实际写入仍交给 WIC，
+        // 它在写入前另行核实格式、像素数和缓冲区。大图和需方向变换的格式保留完整预检。
+        if codec == Codec::Png {
+            let w = u32::from_be_bytes(input.get(16..20)?.try_into().ok()?);
+            let h = u32::from_be_bytes(input.get(20..24)?.try_into().ok()?);
+            let size = extent(w as usize, h as usize)?;
+            if size <= 16 * 1024 * 1024 {
+                return Some(Self {
+                    input: &input[..len],
+                    codec,
+                    w,
+                    h,
+                    len: HEADER + size,
+                });
+            }
+        }
         let (mut w, mut h) = (0, 0);
         // SAFETY: 第一次只读尺寸，第二次提供验证过的连续输出区，不保存借用。
         if unsafe {
             nc_decode(
                 input.as_ptr(),
                 len as u32,
-                jpeg as i32,
+                codec as i32,
                 std::ptr::null_mut(),
                 0,
                 &mut w,
@@ -164,7 +288,7 @@ impl<'a> Decoder<'a> {
         }
         Some(Self {
             input: &input[..len],
-            jpeg,
+            codec,
             w,
             h,
             len: HEADER + extent(w as usize, h as usize)?,
@@ -173,7 +297,7 @@ impl<'a> Decoder<'a> {
     pub fn render(&self, out: &mut [u8]) -> Option<()> {
         let Self {
             input,
-            jpeg,
+            codec,
             w,
             h,
             len,
@@ -189,7 +313,7 @@ impl<'a> Decoder<'a> {
             nc_decode(
                 input.as_ptr(),
                 len as u32,
-                jpeg as i32,
+                codec as i32,
                 dst.as_mut_ptr(),
                 dst.len() as u32,
                 &mut x,
@@ -293,38 +417,199 @@ pub fn normalize_owned(mut out: Bytes) -> Option<Bytes> {
     write_header(&mut out, w, h);
     Some(out)
 }
-/// 只编码 normalize/decode 创建的 DIBV5。返回实际长度，不长期持有最大缓冲区。
+// PNG 编码器只写压缩数据。按块扩展，避免为纯色长截图预留第二份整图。
+// 一旦当前设备协议无法表达长度或系统余量不够，本次转换失败，不发布截断的图片。
+struct PngOutput {
+    bytes: Bytes,
+    estimate: usize,
+}
+impl std::io::Write for PngOutput {
+    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> {
+        use std::io::ErrorKind;
+        let end = self
+            .bytes
+            .len()
+            .checked_add(src.len())
+            .filter(|&v| v <= MAX_WIRE)
+            .ok_or(ErrorKind::InvalidData)?;
+        if end > self.bytes.capacity() {
+            let old = self.bytes.capacity();
+            let step = old.saturating_mul(2).max(4096).min(self.estimate).max(end);
+            // 小图和易压缩的屏幕内容按实增长。累计超过估计值的 1/16 后，
+            // 若余量允许就一次预留，避免高熵照片临近完成时再复制近一整张图。
+            let mut room = if end >= (self.estimate / 16).max(256 * 1024) {
+                self.estimate.max(end)
+            } else {
+                step
+            };
+            if !crate::resource::available(room) {
+                room = step;
+                if !crate::resource::available(room) {
+                    return Err(ErrorKind::OutOfMemory.into());
+                }
+            }
+            // 扩容时仍由 Zeroizing 释放原缓冲，避免未清理的压缩片段散落在堆上。
+            let mut next = Bytes::new(Vec::new());
+            next.try_reserve_exact(room)
+                .map_err(|_| ErrorKind::OutOfMemory)?;
+            next.extend_from_slice(&self.bytes);
+            self.bytes = next;
+        }
+        self.bytes.extend_from_slice(src);
+        Ok(src.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 只编码 normalize/decode 创建的 DIBV5。按行重建像素，不复制来源元数据。
 pub fn encode(mut image: Bytes) -> Option<Bytes> {
+    use std::io::Write;
     let w = u32at(&image, 4)? as usize;
     let h = (u32at(&image, 8)? as i32).unsigned_abs() as usize;
     if image.len() != HEADER + extent(w, h)? || u32at(&image, 0)? != 124 {
         return None;
     }
-    let cap = (image.len() + image.len() / 6 + 65536).min(MAX_WIRE);
-    CodecSession::ensure();
-    let mut tmp = crate::resource::allocate(cap)?;
     let src = &mut image[HEADER..];
-    // SAFETY: 缓冲区不重叠，都由本函数持有，C++ 端二次检查后才执行转换。
-    let n = unsafe {
-        nc_encode(
-            src.as_mut_ptr(),
-            src.len() as u32,
-            w as u32,
-            h as u32,
-            tmp.as_mut_ptr(),
-            cap as u32,
-        )
-    } as usize;
-    if n == 0 || n > tmp.len() || png_length(&tmp[..n])? != n {
+    let opaque = src.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+    let stride = w * if opaque { 3 } else { 4 };
+    // 编码器保留上行、本行和过滤缓冲。先检查宽图需要的临时空间。
+    if !crate::resource::available(stride.checked_mul(3)?.checked_add(512 * 1024)?) {
         return None;
     }
-    tmp.truncate(n);
-    Some(tmp)
+    let raw = stride * h + h;
+    let mut output = PngOutput {
+        bytes: Bytes::new(Vec::new()),
+        estimate: (raw + raw / 32 + 65536).min(MAX_WIRE),
+    };
+    let mut encoder = png::Encoder::new(&mut output, w as u32, h as u32);
+    encoder.set_color(if opaque {
+        png::ColorType::Rgb
+    } else {
+        png::ColorType::Rgba
+    });
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_deflate_compression(png::DeflateCompression::Level(1));
+    encoder.set_filter(png::Filter::Up);
+    let mut writer = encoder.write_header().ok()?;
+    {
+        let mut stream = writer
+            .stream_writer_with_size(raw.clamp(1024, 65536))
+            .ok()?;
+        for line in src.chunks_exact_mut(w * 4) {
+            // 只在所有像素都不透明时省略 Alpha。先取完整源像素再向前写，避免覆盖。
+            if opaque {
+                for x in 0..w {
+                    let i = x * 4;
+                    let rgb = [line[i + 2], line[i + 1], line[i]];
+                    line[x * 3..x * 3 + 3].copy_from_slice(&rgb);
+                }
+            } else {
+                for pixel in line.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+            }
+            stream.write_all(&line[..stride]).ok()?;
+        }
+        stream.finish().ok()?;
+    }
+    writer.finish().ok()?;
+    (png_length(&output.bytes)? == output.bytes.len()).then_some(output.bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn animated_gif_and_heif_are_not_converted_on_the_native_path() {
+        let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff".to_vec();
+        for b in [0x44, 0x4c] {
+            gif.extend_from_slice(b"\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02");
+            gif.extend_from_slice(&[b, 1, 0]);
+        }
+        gif.push(0x3b);
+        assert_eq!(encoded_length(&gif, Codec::Gif), Some(gif.len()));
+        let d = Decoder::with_codec(&gif, Codec::Gif).unwrap();
+        let mut preview = vec![0; d.len];
+        d.render(&mut preview).unwrap();
+        assert_eq!(preview.len(), 128);
+        gif.push(0);
+        assert_eq!(encoded_length(&gif, Codec::Gif), Some(gif.len() - 1));
+        gif.push(0x41);
+        assert_eq!(encoded_length(&gif, Codec::Gif), None);
+        let sample = b"\0\0\0\x10ftypheic\0\0\0\0\0\0\0\x10meta12345678\0\0\0\x09mdatx";
+        assert_eq!(encoded_length(sample, Codec::Heif), Some(sample.len()));
+        assert_eq!(
+            encoded_length(&sample[..sample.len() - 1], Codec::Heif),
+            None
+        );
+        assert_eq!(
+            encoded_length(b"\0\0\0\x10ftypavif\0\0\0\0", Codec::Heif),
+            None
+        );
+    }
+    #[test]
+    fn opaque_channels_round_trip_odd_rows_and_transparency() {
+        let _session = CodecSession::begin();
+        for (w, h) in [(1, 1), (1, 17), (3, 2), (9, 11), (73, 37), (257, 33)] {
+            let mut src = dib(w, h).unwrap();
+            for (i, p) in src[HEADER..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let m = i as u8;
+                p.copy_from_slice(&[m, m.wrapping_mul(7), !m, 255]);
+            }
+            for a in [255, 254, 128, 0] {
+                *src.last_mut().unwrap() = a;
+                let png = encode(src.clone()).unwrap();
+                assert_eq!(png[25], if a == 255 { 2 } else { 6 });
+                assert_eq!(decode(&png, false).unwrap(), src);
+            }
+        }
+    }
+    #[test]
+    fn opaque_tall_and_large_png_use_checked_output() {
+        let _session = CodecSession::begin();
+        for (w, h) in [(1, 65_535), (1, 100_001), (65_536, 1), (2048, 2049)] {
+            let mut src = dib(w, h).unwrap();
+            for (i, p) in src[HEADER..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let mut color = if w == 1 {
+                    (i as u32).wrapping_mul(2_654_435_761)
+                } else {
+                    (i as u32) & 255
+                };
+                color |= 0xff000000;
+                p.copy_from_slice(&color.to_le_bytes());
+            }
+            let png = encode(src.clone()).unwrap();
+            assert_eq!(png[25], 2);
+            assert_eq!(decode(&png, false).unwrap(), src);
+        }
+    }
+    #[test]
+    fn png_dimensions_and_pixels_are_checked_before_publication() {
+        let original = encode(dib(7, 3).unwrap()).unwrap();
+        let d = Decoder::new(&original, false).unwrap();
+        assert!(d.render(&mut [0u8; 64]).is_none());
+        let mut forged = original.clone();
+        for w in [0, u32::MAX] {
+            forged[16..20].copy_from_slice(&w.to_be_bytes());
+            assert!(Decoder::new(&forged, false).is_none());
+        }
+        let mut missing = original.clone();
+        let marker = missing.windows(4).position(|w| w == b"IDAT").unwrap();
+        missing[marker..marker + 4].copy_from_slice(b"JUNK");
+        assert!(decode(&missing, false).is_none());
+        let mut corrupt = original.clone();
+        corrupt[marker + 4] ^= 1;
+        assert!(encoded_length(&corrupt, Codec::Png).is_none());
+        let mut padded = original.clone();
+        padded.extend_from_slice(&[0; 8]);
+        assert_eq!(encoded_length(&padded, Codec::Png), Some(original.len()));
+        assert_eq!(decode(&padded, false), decode(&original, false));
+        let mut truncated = original.clone();
+        truncated.truncate(marker + 4);
+        assert!(decode(&truncated, false).is_none());
+    }
     #[test]
     fn safe_roundtrip() {
         let mut b = dib(3, 2).unwrap();
@@ -333,7 +618,7 @@ mod tests {
             255,
         ]);
         assert_eq!(normalize(&b).unwrap(), b);
-        let png = encode(b.clone()).expect("系统 PNG 编码");
+        let png = encode(b.clone()).expect("按行 PNG 编码");
         assert!(png.len() < 1024);
         assert_eq!(decode(&png, false).expect("系统 PNG 解码"), b);
         assert!(decode(&png, true).is_none());

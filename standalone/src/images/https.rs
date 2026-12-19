@@ -11,17 +11,23 @@ use windows_sys::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Failure {
+pub(crate) enum Failure {
     Retry,
     Blocked,
     Corrupt,
     Stopped,
     Disk,
 }
-pub(super) type Response<T> = std::result::Result<T, Failure>;
+pub(crate) type Response<T> = std::result::Result<T, Failure>;
+#[cfg(debug_assertions)]
+pub(crate) static LAST_HTTP_ERROR: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
 fn system_failure() -> Failure {
     // SAFETY: 在调用 WinHTTP 失败后立即从同一个线程读出错误码。
-    match unsafe { GetLastError() } {
+    let code = unsafe { GetLastError() };
+    #[cfg(debug_assertions)]
+    LAST_HTTP_ERROR.store(code, std::sync::atomic::Ordering::Relaxed);
+    match code {
         ERROR_WINHTTP_TIMEOUT
         | ERROR_WINHTTP_NAME_NOT_RESOLVED
         | ERROR_WINHTTP_CANNOT_CONNECT
@@ -86,7 +92,7 @@ impl Drop for Handle {
     }
 }
 
-pub(super) fn address(kind: ImageKind, asset: Artifact, backup: bool) -> (&'static str, String) {
+pub(crate) fn address(kind: ImageKind, asset: Artifact, backup: bool) -> (&'static str, String) {
     if asset.name == catalog::ROOT.name {
         if backup {
             return (
@@ -131,16 +137,51 @@ fn accept(status: Option<u32>, length: Option<u32>, size: usize) -> Response<()>
         _ => Err(Failure::Blocked),
     }
 }
-pub(super) struct Reader {
+pub(crate) struct Reader {
     request: Handle,
     _connection: Handle,
     _session: Handle,
 }
 impl Reader {
-    pub(super) fn open(kind: ImageKind, file: Artifact, backup: bool) -> Response<Self> {
+    pub(crate) fn open(kind: ImageKind, file: Artifact, backup: bool) -> Response<Self> {
         let (host, path) = address(kind, file, backup);
+        let reader = Self::get(host, &path)?;
+        accept(reader.status()?, reader.length()?, file.size)?;
+        Ok(reader)
+    }
+    pub(crate) fn status(&self) -> Response<Option<u32>> {
+        self.request.header(WINHTTP_QUERY_STATUS_CODE)
+    }
+    pub(crate) fn length(&self) -> Response<Option<u32>> {
+        self.request.header(WINHTTP_QUERY_CONTENT_LENGTH)
+    }
+    // 独立版只读取一个受限长度的 Location，校验完整目标后再自行发起新请求。
+    #[allow(dead_code)] // 独立编译的沙箱测试器不使用软件更新。
+    pub(crate) fn location(&self) -> Response<String> {
+        let mut data = vec![0u16; 8192];
+        let mut bytes = (data.len() * 2) as u32;
+        // SAFETY: 同步查询，长度以字节为单位。返回值不包含结尾的 NUL。
+        if unsafe {
+            WinHttpQueryHeaders(
+                self.request.0,
+                WINHTTP_QUERY_LOCATION,
+                null(),
+                data.as_mut_ptr().cast(),
+                &mut bytes,
+                null_mut(),
+            )
+        } == 0
+            || !bytes.is_multiple_of(2)
+            || bytes == 0
+            || bytes as usize >= data.len() * 2
+        {
+            return Err(Failure::Blocked);
+        }
+        String::from_utf16(&data[..bytes as usize / 2]).map_err(|_| Failure::Blocked)
+    }
+    pub(crate) fn get(host: &str, path: &str) -> Response<Self> {
         let host_w = wide(host);
-        let path = wide(&path);
+        let path = wide(path);
         // SAFETY: 参数来自内置资源表。所有输入都是 NUL 结尾的 UTF-16，Windows 使用默认 TLS 验证。
         let (session, connection, request) = unsafe {
             let s = Handle::valid(WinHttpOpen(
@@ -192,14 +233,9 @@ impl Reader {
                 return Err(system_failure());
             }
         }
-        accept(
-            r.header(WINHTTP_QUERY_STATUS_CODE)?,
-            r.header(WINHTTP_QUERY_CONTENT_LENGTH)?,
-            file.size,
-        )?;
         Ok(reader)
     }
-    pub(super) fn read(&self, buffer: &mut [u8]) -> Response<usize> {
+    pub(crate) fn read(&self, buffer: &mut [u8]) -> Response<usize> {
         let mut n = 0u32;
         let len = u32::try_from(buffer.len()).map_err(|_| Failure::Corrupt)?;
         // SAFETY: 缓冲区长度严格来自同一片可写内存，接口同步返回读取字节数。

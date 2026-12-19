@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! 仅响应 iOS 27 机主在手机上主动发起的配对。一个窗口只接收一条连接。
+//! 仅响应 iPhone 机主在手机上主动发起的配对。一个窗口只接收一条连接。
 use crate::{
     Check,
     lan::{Lan, Mdns},

@@ -12,20 +12,19 @@ struct Channel {
     BYTE signal{};
     bool watching=false,quit=false,cancelled=false;
     std::vector<File> files;
-    ULONGLONG until{};
     explicit Channel(Identity& app,HANDLE closing):identity(app),stop(closing){}
     ~Channel(){disconnect();}
     void disconnect(){
         if(watching){cancel(pending);watching=false;}
         if(socket)DisconnectNamedPipe(socket.h);
-        cancelled=false;until=0;files.clear();signal=0;
+        cancelled=false;files.clear();signal=0;
     }
     bool active()const{
         return !quit && !cancelled && WaitForSingleObject(stop,0)==WAIT_TIMEOUT &&
             WaitForSingleObject(identity.plugin.h,0)==WAIT_TIMEOUT;
     }
     bool live()const{
-        return active() && GetTickCount64()<until && own() && unlocked() &&
+        return active() && own() && unlocked() &&
             (!watching||WaitForSingleObject(ready.h,0)==WAIT_TIMEOUT);
     }
     void cancel(OVERLAPPED& op){
@@ -39,14 +38,12 @@ struct Channel {
             PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_REJECT_REMOTE_CLIENTS,1,4096,65536,0,&identity.access));
         return static_cast<bool>(socket);
     }
-    // 空闲时没有定时器。只在接到连接、失去所有权、到期、锁屏或插件退出时醒来。
+    // 空闲时没有定时器。只在接到连接、失去所有权、锁屏或插件退出时醒来。
     bool pump(HANDLE event,bool published){
         HANDLE set[]={stop,identity.plugin.h,event};
         for(;;){
-            if(!active() || (published && (GetTickCount64()>=until||!own()||!unlocked())))return false;
-            ULONGLONG now=GetTickCount64();
-            DWORD wait=published ? static_cast<DWORD>(until>now?until-now:0) : INFINITE;
-            DWORD rc=MsgWaitForMultipleObjectsEx(3,set,wait,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+            if(!active() || (published && (!own()||!unlocked())))return false;
+            DWORD rc=MsgWaitForMultipleObjectsEx(3,set,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
             if(rc==WAIT_OBJECT_0+2)return true;
             if(rc!=WAIT_OBJECT_0+3)return false;
             MSG msg{};
@@ -117,7 +114,6 @@ struct Channel {
         if(!live() || !watching || index>=files.size())return false;
         BYTE ask[5]{'F'};memcpy(ask+1,&index,4);
         auto deadline=GetTickCount64()+readMs;
-        until=GetTickCount64()+lifeMs;
         if(!transfer(true,ask,sizeof ask,deadline)||!consume(deadline)||signal!='D')return false;
         BYTE hdr[8]{'D'};
         if(!transfer(false,hdr+1,7,deadline) || memcmp(hdr,"DAT2",4))return false;
@@ -136,7 +132,6 @@ struct Channel {
             if(!live() || !transfer(false,block,count,GetTickCount64()+readMs)||
                 !digest.update(block,count)||!check.update(block,count)||!output.put(at,block,count))return false;
             at+=count;
-            until=GetTickCount64()+lifeMs;
         }
         Hash got{},claimed{};
         if(!transfer(false,claimed.data(),static_cast<DWORD>(claimed.size()),GetTickCount64()+readMs)

@@ -13,7 +13,7 @@ use crate::{
     session::{Config, Signals},
     vault, win,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
 const RETRY: Duration = Duration::from_secs(4);
@@ -156,6 +156,30 @@ async fn start_image(scope: Scope) -> Result<(crate::endpoint::Connected, Instal
     check()?;
     Ok((conn, req))
 }
+fn image_status(step: crate::transport::UploadStage) {
+    use crate::transport::UploadStage;
+    let desktop = ipc::local().is_some();
+    let (text, tone) = match step {
+        UploadStage::Writing(bytes) => (
+            format!(
+                "临时映像已写入通道 {:.1} MiB，请保持 iPhone 解锁。连接后再复制。",
+                bytes as f64 / 1048576.0
+            ),
+            "upload",
+        ),
+        UploadStage::Confirming => (
+            "映像已发出，正在等待 iPhone 确认。连接后再复制。".to_owned(),
+            "verifying",
+        ),
+    };
+    ipc::status(&text, if desktop { tone } else { "neutral" }, "pause");
+}
+
+// 保留独立总时限以覆盖建连和异常的低速响应。进度看门狗会更早终止停滞的上传。
+async fn bounded_install(task: impl Future<Output = crate::Check<()>>) -> bool {
+    matches!(timeout(Duration::from_secs(420), task).await, Ok(Ok(())))
+}
+
 async fn send_image(
     phone: &mut crate::endpoint::Connected,
     request: Install,
@@ -170,8 +194,8 @@ async fn send_image(
     };
     allowed()?;
     match request {
-        Install::Cryptex(req) => phone.load(req).await,
-        Install::Personalized(req) => phone.load_personal(req, allowed).await,
+        Install::Cryptex(req) => phone.load_observed(req, image_status).await,
+        Install::Personalized(req) => phone.load_personal(req, allowed, image_status).await,
         Install::Existing => Err("现有服务无需加载"),
     }
 }
@@ -202,12 +226,22 @@ async fn enroll_one(lan: Lan, signals: &Signals) -> Result<()> {
         r=Box::pin(enroll::pair(lan))=>r.map_err(|_|Fault::Trust)
     }
 }
-async fn stream(scope: Scope, record: Option<Receipt>, signals: &Signals) -> Result<()> {
-    let phone = device::open(scope).await?;
+async fn stream(
+    scope: Scope,
+    record: Option<Receipt>,
+    existing: Option<crate::endpoint::Connected>,
+    signals: &Signals,
+) -> Result<()> {
+    check()?;
+    let phone = match existing {
+        Some(phone) if record.is_none() && phone.link.scope.digest == scope.digest => phone,
+        Some(_) => return Err(Fault::WrongPhone),
+        None => device::open(scope).await?,
+    };
     check()?;
     if let Some(owner) = record {
         owner.validate()?;
-        if !owner.owned_by(Some(owner), scope.digest) {
+        if !owner.reusable(scope, ipc::local().is_some()) {
             return Err(Fault::RecoveryPending);
         }
     } else {
@@ -232,11 +266,12 @@ async fn stream(scope: Scope, record: Option<Receipt>, signals: &Signals) -> Res
     drop(win);
     result
 }
+
 async fn ensure_image(
     lan: Lan,
     signals: &Signals,
     live: &mut Option<Receipt>,
-) -> Result<(Scope, Option<Receipt>)> {
+) -> Result<(Scope, Option<Receipt>, Option<crate::endpoint::Connected>)> {
     check()?;
     let scope = Scope::local(lan.index, None)?;
     if scope.lan != lan {
@@ -255,16 +290,20 @@ async fn ensure_image(
         // 提交前同步落盘。出现中断时，同一个插件下次启动可用独立新连接复核。
         let personal = match &req {
             Install::Existing => {
-                phone.close().await;
-                return Ok((scope, None));
+                // 不重复发现和认证已经核实的同一连接，也不生成卸载回执。
+                return Ok((scope, None, Some(phone)));
             }
             Install::Cryptex(_) => None,
             Install::Personalized(prepared) => Some(prepared.fingerprint()),
         };
-        let record = Receipt::reserve_image(scope, personal)?;
+        let record = Receipt::reserve_for(scope, personal, ipc::local().is_some())?;
         ipc::status(
-            "正在临时加载开发者映像，请保持 iPhone 解锁",
-            "neutral",
+            "正在临时加载开发者映像，请保持 iPhone 解锁。连接后再复制。",
+            if ipc::local().is_some() {
+                "upload"
+            } else {
+                "neutral"
+            },
             "pause",
         );
         // 完成落盘后才能加载。若授权变化，中止传输并交给下一轮按原范围复核。
@@ -272,30 +311,35 @@ async fn ensure_image(
         let loaded = tokio::select! {
             biased;
             _=interrupted(signals)=>false,
-            result=timeout(Duration::from_secs(150),Box::pin(send_image(&mut phone,req,record)))=>matches!(result,Ok(Ok(()))),
+            result=bounded_install(Box::pin(send_image(&mut phone,req,record)))=>result,
         };
         if !loaded {
             return Err(Fault::ImageFailed);
         }
         // 预留凭据只能触发恢复检查。确认加载成功后才允许复用当前会话。
-        *live = Some(record);
+        *live = Some(record.confirm()?);
         phone.close().await;
-        sleep(Duration::from_millis(600)).await;
+        // 立刻以新隧道复核。尚未公布服务时走短退避，不为每次成功固定等待。
     }
     let record = live.ok_or(Fault::RecoveryPending)?;
-    if record.binding != scope.digest {
+    if !record.reusable(scope, ipc::local().is_some()) {
         return Err(Fault::RecoveryPending);
     }
     check()?;
-    Ok((scope, Some(record)))
+    Ok((scope, Some(record), None))
 }
 async fn cycle(lan: Lan, signals: &Signals, live: &mut Option<Receipt>) -> Result<()> {
-    let (scope, record) = ensure_image(lan, signals, live).await?;
-    ipc::status("正在核对设备和剪贴板服务", "neutral", "pause");
+    let warm = live.is_some();
+    let (scope, record, existing) = ensure_image(lan, signals, live).await?;
+    if warm {
+        ipc::status("正在复核已加载映像与手机身份", "neutral", "pause");
+    } else {
+        ipc::status("正在核对设备和剪贴板服务", "neutral", "pause");
+    }
     tokio::select! {
         biased;
         _=interrupted(signals)=>Err(Fault::Denied),
-        r=Box::pin(stream(scope,record,signals))=>r
+        r=Box::pin(stream(scope,record,existing,signals))=>r
     }
 }
 
@@ -346,6 +390,9 @@ fn issue(code: Fault) -> &'static str {
         Fault::Trust | Fault::WrongPhone => "无法核对手机身份。请检查配对，记录未被覆盖",
         Fault::Locked | Fault::LockUnknown => "等待两端解锁",
         Fault::Offline | Fault::Disconnected | Fault::Expired => "等待同一局域网内的已配对 iPhone",
+        Fault::RecoveryPending if ipc::local().is_some() => {
+            "临时映像待复核，请在可信网络解锁手机。旧版回执需要原网络"
+        }
         Fault::RecoveryPending => "待复核映像，请在原网络解锁手机。无法恢复时请重启手机后重试",
         Fault::ClipboardMissing | Fault::ClipboardOpen => "剪贴板服务未就绪，请检查两端状态",
         Fault::SessionSpent => "临时映像已消失，正在重新核对",
@@ -356,16 +403,25 @@ fn issue(code: Fault) -> &'static str {
 }
 fn cleanup(lan: Lan, live: Option<Receipt>) -> Result<()> {
     let record = Receipt::read()?;
-    // 绝不越过宿主指定的接口去另一个网络处理旧回执。
+    // 插件保持宿主指定接口。独立版只允许用户确认的当前接口，并按配对与回执复核。
     if ipc::local().is_some_and(|h| !(h.permitted)())
-        || record.interface != lan.index
+        || (ipc::local().is_none() && record.interface != lan.index)
         || !gate::plan().network.lan().is_some_and(|l| l == lan)
     {
         return Err(Fault::RecoveryPending);
     }
     ipc::status("已停止同步，正在卸载并复核临时映像", "neutral", "");
     let plan = gate::plan();
-    recovery::finish_when(live, || {
+    let selected = if ipc::local().is_some() {
+        let scope = Scope::local(lan.index, None)?;
+        if scope.lan != lan {
+            return Err(Fault::RecoveryPending);
+        }
+        Some(scope)
+    } else {
+        None
+    };
+    recovery::finish_on(live, selected, || {
         gate::plan() == plan
             && !plan.radio
             && interactive().is_ok()
@@ -379,6 +435,100 @@ fn next_delay(previous: Duration, stable: bool) -> Duration {
         (previous * 2).min(MAX_RETRY)
     }
 }
+#[derive(Default)]
+struct Retry {
+    failures: u32,
+    missing: u8,
+    installs: u8,
+    downloads: u8,
+    locked: bool,
+    saw_absent: bool,
+}
+#[derive(Debug, PartialEq, Eq)]
+enum Response {
+    Pause,
+    Recover,
+    Retry(Duration),
+}
+
+impl Retry {
+    fn after(&mut self, code: Fault, online: Option<Duration>) -> Response {
+        // 冷启动耗时不计作稳定连接，避免长时间离线后仍按最高频率重试。
+        if let Some(age) = online {
+            self.installs = 0;
+            self.missing = 0;
+            self.downloads = 0;
+            if age >= Duration::from_secs(5) {
+                self.failures = 0;
+            }
+        }
+        // 设备在刚完成上传与服务可用之间可能短暂返回空清单。保留所有权凭据，以新连接复核一次。
+        let locked = matches!(code, Fault::Locked | Fault::LockUnknown);
+        if self.locked != locked {
+            self.failures = 0;
+            self.locked = locked;
+        }
+        let absent = code == Fault::SessionSpent;
+        let previous = std::mem::replace(&mut self.saw_absent, absent);
+        if absent && !previous {
+            return Response::Retry(Duration::from_millis(900));
+        }
+        match code {
+            Fault::ExistingImage
+            | Fault::NeedsAssets
+            | Fault::Trust
+            | Fault::WrongPhone
+            | Fault::Incompatible
+            | Fault::InvalidRelease
+            | Fault::LegacyRelease
+            | Fault::UnsupportedServices
+            | Fault::HardwareMismatch
+            | Fault::AssetMismatch
+            | Fault::TicketRejected
+            | Fault::Internal => return Response::Pause,
+            Fault::AssetDownload => {
+                // 只重试可恢复的下载错误，签名拒绝、身份不匹配和摘要错误都不重试。
+                self.downloads = self.downloads.saturating_add(1);
+                return match self.downloads {
+                    1 => Response::Retry(Duration::from_secs(4)),
+                    2 => Response::Retry(Duration::from_secs(20)),
+                    _ => Response::Pause,
+                };
+            }
+            Fault::RecoveryPending => return Response::Recover,
+            Fault::ImageFailed | Fault::SessionSpent => {
+                // 包括远端重启和载入未确认。仅在独立复核旧回执后允许一次重建。
+                self.installs += 1;
+                if self.installs > 1 {
+                    return Response::Pause;
+                }
+                return if code == Fault::SessionSpent {
+                    Response::Recover
+                } else {
+                    Response::Retry(Duration::from_secs(3))
+                };
+            }
+            Fault::ClipboardMissing => {
+                self.missing += 1;
+                if self.missing > 5 {
+                    return Response::Pause;
+                }
+            }
+            _ => {
+                self.missing = 0;
+            }
+        }
+        let ms = 400u64 << self.failures.min(8);
+        self.failures = self.failures.saturating_add(1);
+        let delay = match code {
+            Fault::Locked | Fault::LockUnknown => ms.clamp(1000, 8000),
+            Fault::ClipboardMissing => ms.min(4000),
+            _ => ms,
+        };
+        Response::Retry(Duration::from_millis(delay).min(MAX_RETRY))
+    }
+}
+
 /// 返回 true 表示桌面入口已停用且没有待复核回执，可以释放工作线程。
 pub fn serve() -> bool {
     let mut live = None;
@@ -386,7 +536,7 @@ pub fn serve() -> bool {
     let mut wait = RETRY;
     let mut paused_after_error = None;
     let mut grant = false;
-    let mut misses = 0;
+    let mut retry = Retry::default();
     let mut guard = None;
     loop {
         let p = gate::plan();
@@ -408,11 +558,11 @@ pub fn serve() -> bool {
             epoch = p.generation;
             wait = RETRY;
             grant = false;
-            misses = 0;
+            retry = Retry::default();
             paused_after_error = None;
         }
         let pending = live.is_some() || Receipt::vacant().is_err();
-        let step = next(p, pending, live.is_some());
+        let step = next(p, pending, live.is_some() && paused_after_error.is_none());
         match step {
             Work::Quit => break,
             Work::Idle => {
@@ -424,7 +574,7 @@ pub fn serve() -> bool {
                     }
                 }
                 drop(guard.take());
-                if ipc::local().is_some() && !p.enabled {
+                if ipc::local().is_some() && (!p.enabled || p.paused) {
                     return true;
                 }
                 gate::wait(p, None);
@@ -445,6 +595,14 @@ pub fn serve() -> bool {
             gate::wait(p, None);
             continue;
         }
+        if ipc::local().is_some_and(|h| !(h.permitted)()) {
+            if !pending {
+                drop(guard.take());
+            }
+            ipc::status("等待桌面解锁或可信网络恢复", "neutral", "");
+            gate::wait(p, None);
+            continue;
+        }
         if interactive().is_err() {
             ipc::status("等待 Windows 解锁", "neutral", "");
             gate::wait(p, Some(Duration::from_secs(2)));
@@ -452,7 +610,7 @@ pub fn serve() -> bool {
         }
         let Some(lan) = p.network.lan() else {
             if pending {
-                ipc::status("正在等待原局域网以核实临时映像", "warn", "retry")
+                ipc::status("正在等待可信局域网以核实临时映像", "warn", "retry")
             } else {
                 ipc::status(
                     if ipc::local().is_some() {
@@ -499,6 +657,9 @@ pub fn serve() -> bool {
                     if p.paused { "resume" } else { "" },
                 );
                 drop(guard.take());
+                if ipc::local().is_some() {
+                    return true;
+                }
                 gate::wait(p, Some(Duration::from_secs(5)));
             }
             continue;
@@ -513,18 +674,23 @@ pub fn serve() -> bool {
             } else {
                 "请开启写入剪贴板权限，并确认原版宿主可响应"
             });
-            // 权限变化期间已有的会话不得继续。
-            live = None;
+            // 清理前保留当前进程的映像归属依据，授权恢复之前始终不发起新的同步。
             continue;
         }
         grant = true;
         bridge::attach(0);
         let Ok(rt) = abi::runtime() else { break };
+        let allow_new = ipc::local().is_none() || gate::take_enrollment(p);
         if vault::path().ok().and_then(|f| f.try_exists().ok()) == Some(false) {
             if pending {
                 gate::cancel_active();
                 live = None;
                 paused_after_error = Some(issue(Fault::Trust));
+                continue;
+            }
+            if !allow_new {
+                gate::cancel_active();
+                paused_after_error = Some("尚未配对，点击「重新配对」开始新配对");
                 continue;
             }
             let outcome = rt.block_on(Box::pin(enroll_one(lan, &signals)));
@@ -534,7 +700,6 @@ pub fn serve() -> bool {
                 continue;
             }
         }
-        let start = Instant::now();
         let result = rt.block_on(Box::pin(cycle(lan, &signals, &mut live)));
         gate::cancel_active();
         drop(rt);
@@ -543,57 +708,29 @@ pub fn serve() -> bool {
         }
         if let Some(reason) = bridge::fault() {
             paused_after_error = Some(reason);
-            live = None;
             continue;
         }
         let err = result.err().unwrap_or(Fault::Disconnected);
-        if matches!(
-            err,
-            Fault::ClipboardMissing | Fault::ClipboardOpen | Fault::SessionSpent
-        ) {
-            misses += 1
-        } else {
-            misses = 0
-        }
-        let fatal = matches!(
-            err,
-            Fault::ExistingImage
-                | Fault::NeedsAssets
-                | Fault::Trust
-                | Fault::WrongPhone
-                | Fault::Incompatible
-                | Fault::InvalidRelease
-                | Fault::LegacyRelease
-                | Fault::UnsupportedServices
-                | Fault::HardwareMismatch
-                | Fault::AssetDownload
-                | Fault::AssetMismatch
-                | Fault::TicketRejected
-                | Fault::ImageFailed
-                | Fault::Internal
-        );
-        if fatal
-            || err == Fault::RecoveryPending
-            || (err == Fault::SessionSpent && misses == 2)
-            || misses > 3
-        {
-            live = None;
-            if fatal || misses > 3 {
-                paused_after_error = Some(issue(err))
+        match retry.after(err, bridge::online_for()) {
+            Response::Pause => {
+                paused_after_error = Some(issue(err));
             }
-            continue;
+            Response::Recover => {
+                live = None;
+            }
+            Response::Retry(delay) => {
+                if ipc::local().is_some() && delay >= Duration::from_secs(2) {
+                    ipc::status(
+                        &format!("{} · {} 秒后重试", issue(err), delay.as_secs()),
+                        "neutral",
+                        "retry",
+                    );
+                } else {
+                    ipc::status(issue(err), "neutral", "retry");
+                }
+                gate::wait(p, Some(delay));
+            }
         }
-        ipc::status(issue(err), "neutral", "retry");
-        let stable = start.elapsed() > Duration::from_secs(40);
-        gate::wait(
-            p,
-            Some(if stable || misses > 0 {
-                Duration::from_secs(1)
-            } else {
-                wait
-            }),
-        );
-        wait = next_delay(wait, stable);
     }
     false
 }
@@ -619,6 +756,243 @@ mod tests {
         assert_eq!(next(p, true, true), Work::Clean);
         p.change(Command::Exit);
         assert_eq!(next(p, true, true), Work::Quit);
+    }
+    #[test]
+    fn reconnect_is_quick_only_after_success_and_does_not_resign_forever() {
+        let mut backoff = Retry::default();
+        let first = Response::Retry(Duration::from_millis(400));
+        assert_eq!(backoff.after(Fault::Disconnected, None), first);
+        for _ in 0..24 {
+            backoff.after(Fault::Offline, None);
+        }
+        assert_eq!(
+            backoff.after(Fault::Offline, None),
+            Response::Retry(MAX_RETRY)
+        );
+        assert_eq!(
+            backoff.after(Fault::Offline, Some(Duration::from_secs(1))),
+            Response::Retry(MAX_RETRY)
+        );
+        assert_eq!(
+            backoff.after(Fault::Offline, Some(Duration::from_secs(6))),
+            first
+        );
+        for f in [
+            Fault::Trust,
+            Fault::WrongPhone,
+            Fault::Incompatible,
+            Fault::ExistingImage,
+            Fault::NeedsAssets,
+        ] {
+            assert_eq!(backoff.after(f, None), Response::Pause);
+        }
+        assert_eq!(
+            backoff.after(Fault::SessionSpent, None),
+            Response::Retry(Duration::from_millis(900))
+        );
+        assert_eq!(backoff.after(Fault::SessionSpent, None), Response::Recover);
+        assert_eq!(backoff.after(Fault::ImageFailed, None), Response::Pause);
+        for _ in 0..5 {
+            assert!(matches!(
+                backoff.after(Fault::ClipboardMissing, None),
+                Response::Retry(_)
+            ));
+        }
+        assert_eq!(
+            backoff.after(Fault::ClipboardMissing, None),
+            Response::Pause
+        );
+        assert!(matches!(
+            backoff.after(Fault::ImageFailed, Some(Duration::from_secs(22))),
+            Response::Retry(_)
+        ));
+    }
+    #[test]
+    fn unlock_and_temporary_download_errors_have_separate_budgets() {
+        let mut retry = Retry::default();
+        for _ in 0..30 {
+            retry.after(Fault::Offline, None);
+        }
+        assert_eq!(
+            retry.after(Fault::Locked, None),
+            Response::Retry(Duration::from_secs(1))
+        );
+        for _ in 0..30 {
+            retry.after(Fault::Locked, None);
+        }
+        assert_eq!(
+            retry.after(Fault::LockUnknown, None),
+            Response::Retry(Duration::from_secs(8))
+        );
+        assert_eq!(
+            retry.after(Fault::Disconnected, None),
+            Response::Retry(Duration::from_millis(400))
+        );
+        for seconds in [4, 20] {
+            assert_eq!(
+                retry.after(Fault::AssetDownload, None),
+                Response::Retry(Duration::from_secs(seconds))
+            );
+        }
+        assert_eq!(retry.after(Fault::AssetDownload, None), Response::Pause);
+        for code in [
+            Fault::Trust,
+            Fault::TicketRejected,
+            Fault::AssetMismatch,
+            Fault::HardwareMismatch,
+        ] {
+            assert_eq!(Retry::default().after(code, None), Response::Pause);
+        }
+    }
+    #[test]
+    fn existing_image_survives_transient_service_failures() {
+        let mut backoff = Retry::default();
+        for _ in 0..50 {
+            assert!(matches!(
+                backoff.after(Fault::ClipboardOpen, None),
+                Response::Retry(_)
+            ));
+        }
+        assert_eq!(
+            backoff.after(Fault::ClipboardOpen, None),
+            Response::Retry(MAX_RETRY)
+        );
+        assert_eq!(backoff.installs, 0);
+        assert!(matches!(
+            backoff.after(Fault::SessionSpent, None),
+            Response::Retry(_)
+        ));
+        assert!(matches!(
+            backoff.after(Fault::Disconnected, Some(Duration::from_secs(20))),
+            Response::Retry(_)
+        ));
+        assert_eq!(backoff.installs, 0);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn image_progress_keeps_slow_uploads_and_waits_for_verification() {
+        use crate::transport::{Upload, UploadStage};
+        let upload = Upload::default();
+        let mut events = Vec::new();
+        let start = tokio::time::Instant::now();
+        let task = async {
+            for n in 1..=4 {
+                sleep(Duration::from_secs(50)).await;
+                upload.written(n * 65536);
+            }
+            sleep(Duration::from_secs(4)).await;
+            upload.submitted();
+            sleep(Duration::from_secs(6)).await;
+            Ok(())
+        };
+        assert!(bounded_install(upload.supervise(task, |s| events.push(s))).await);
+        assert_eq!(start.elapsed(), Duration::from_secs(210));
+        assert_eq!(
+            events,
+            vec![
+                UploadStage::Writing(65536),
+                UploadStage::Writing(131072),
+                UploadStage::Writing(196608),
+                UploadStage::Writing(262144),
+                UploadStage::Confirming,
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn image_progress_ignores_duplicate_offsets_and_stalls() {
+        use crate::transport::Upload;
+        let upload = Upload::default();
+        upload.written(16384);
+        let start = tokio::time::Instant::now();
+        let stalled = async {
+            loop {
+                sleep(Duration::from_secs(1)).await;
+                upload.written(16384);
+                upload.written(1024);
+            }
+        };
+        assert!(!bounded_install(upload.supervise(stalled, |_| panic!("停滞时不刷新进度"))).await);
+        assert_eq!(start.elapsed(), Duration::from_secs(75));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn image_progress_submission_is_not_proof_of_mount() {
+        use crate::transport::{Upload, UploadStage};
+        let upload = Upload::default();
+        let mut events = Vec::new();
+        let start = tokio::time::Instant::now();
+        let failed = async {
+            upload.submitted();
+            loop {
+                sleep(Duration::from_secs(1)).await;
+                upload.written(8192);
+            }
+        };
+        assert!(!bounded_install(upload.supervise(failed, |s| events.push(s))).await);
+        assert_eq!(events, vec![UploadStage::Confirming]);
+        assert_eq!(start.elapsed(), Duration::from_secs(78));
+        assert!(!bounded_install(async { Err("设备拒绝") }).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn image_progress_bounds_continuous_trickle_and_aborts_on_drop() {
+        use crate::transport::Upload;
+        let upload = Upload::default();
+        let start = tokio::time::Instant::now();
+        let (done, cancelled) = tokio::sync::oneshot::channel::<()>();
+        let slow = async {
+            let _guard = done;
+            for i in 1..=500 {
+                sleep(Duration::from_secs(1)).await;
+                upload.written(i * 4096);
+            }
+            Ok(())
+        };
+        assert!(!bounded_install(upload.supervise(slow, |_| {})).await);
+        assert_eq!(start.elapsed(), Duration::from_secs(420));
+        assert!(cancelled.await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn image_confirmation_waits_for_upload_then_backs_off() {
+        use crate::device::State;
+        use std::cell::Cell;
+        let start = tokio::time::Instant::now();
+        let calls = Cell::new(0);
+        let (send, received) = tokio::sync::oneshot::channel();
+        let confirm = device::observe_upload(received, async || {
+            calls.set(calls.get() + 1);
+            match calls.get() {
+                1 => Err("尚未就绪"),
+                2..=4 => Ok(State::Absent),
+                _ => Ok(State::TrialVersion),
+            }
+        });
+        let (result, ()) = tokio::join!(confirm, async {
+            sleep(Duration::from_secs(35)).await;
+            assert_eq!(calls.get(), 0);
+            send.send(()).unwrap();
+        });
+        assert!(result.is_ok());
+        assert_eq!(calls.get(), 5);
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_millis(35000 + 1500 + 3000 + 6000 + 12000 + 12000)
+        );
+        let (send, received) = tokio::sync::oneshot::channel();
+        drop(send);
+        assert!(
+            device::observe_upload(received, async || panic!("上传中断后不能探测"))
+                .await
+                .is_err()
+        );
+        let (send, received) = tokio::sync::oneshot::channel();
+        send.send(()).unwrap();
+        assert!(
+            device::observe_upload(received, async || Ok(State::OtherVersion))
+                .await
+                .is_err()
+        );
     }
     #[test]
     fn no_unbounded_backoff() {

@@ -9,9 +9,11 @@ mod body;
 mod compat;
 mod images;
 mod markup;
+mod mixed;
 mod outgoing;
 mod resource;
 mod rich;
+mod webarchive;
 mod wire;
 const LIMIT: usize = resource::DATA;
 

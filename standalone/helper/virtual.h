@@ -11,9 +11,14 @@ using Microsoft::WRL::ClassicCom;
 struct Grant{
     Channel* link{};
     std::vector<std::weak_ptr<Content>> cached;
+    // 只保留同一代已验证的小文件。大文件由下一次粘贴重新按需取流。
+    static constexpr DWORD warmLimit=2u*1024u*1024u;
+    std::vector<std::shared_ptr<Content>> warm;
+    DWORD held=0;
     void revoke(){
         link=nullptr;
         for(auto& entry:cached)if(auto p=entry.lock())p->erase();
+        warm.clear();held=0;
     }
     bool live()const{return link && link->live();}
     bool fill(DWORD index,std::shared_ptr<Content>& data){
@@ -23,6 +28,9 @@ struct Grant{
         try{data=std::make_shared<Content>();}catch(...){return false;}
         if(!link->fetch(index,*data)){data.reset();link->failed();return false;}
         cached[index]=data;
+        if(data->verified && data->size<=warmLimit-held && index<warm.size()){
+            warm[index]=data;held+=data->size;
+        }
         return data->verified && live();
     }
 };
@@ -78,10 +86,13 @@ public:
         if(produced)*produced={};
         if(!dest||dest==static_cast<IStream*>(this))return STG_E_INVALIDPOINTER;
         if(!permit->live())return STG_E_REVERTED;
-        BYTE tmp[65536]{}; ULONGLONG sent=0;
+        if(!total.QuadPart)return S_OK;
+        Scratch scratch;
+        if(!scratch.data)return E_OUTOFMEMORY;
+        auto* tmp=scratch.data.get();ULONGLONG sent=0;
         while(sent<total.QuadPart){
             ULONG n=0,wrote=0;
-            ULONG ask=static_cast<ULONG>(std::min<ULONGLONG>(sizeof(tmp),total.QuadPart-sent));
+            ULONG ask=static_cast<ULONG>(std::min<ULONGLONG>(blockSize,total.QuadPart-sent));
             auto rc=Read(tmp,ask,&n);
             if(consumed)consumed->QuadPart+=n;
             if(FAILED(rc))return rc;
@@ -130,7 +141,7 @@ struct Source final:RuntimeClass<RuntimeClassFlags<ClassicCom>,IDataObject>{
     FORMATETC f[7]{};
     bool init(Channel& channel){
         if(channel.files.empty()||channel.files.size()>maxItems)return false;
-        try{permit=std::make_shared<Grant>();permit->cached.resize(channel.files.size());}catch(...){return false;}
+        try{permit=std::make_shared<Grant>();permit->cached.resize(channel.files.size());permit->warm.resize(channel.files.size());}catch(...){return false;}
         permit->link=&channel;
         if(!BCRYPT_SUCCESS(BCryptGenRandom(nullptr,reinterpret_cast<PUCHAR>(&nonce),sizeof(nonce),BCRYPT_USE_SYSTEM_PREFERRED_RNG)))return false;
         const wchar_t* names[]={CFSTR_FILEDESCRIPTORW,CFSTR_FILECONTENTS,
@@ -172,7 +183,11 @@ struct Source final:RuntimeClass<RuntimeClassFlags<ClassicCom>,IDataObject>{
                 d.dwFileAttributes=FILE_ATTRIBUTE_NORMAL;
                 if(file.size!=MAXDWORD){d.dwFlags|=FD_FILESIZE;d.nFileSizeLow=file.size;}
                 auto ext=kinds[file.kind-1].ext;
-                if(files.size()>1)swprintf_s(d.cFileName,L"NekoClip-%016llX-%03u.%s",nonce,i+1,ext);
+                // 一对实况素材共用一个随机文件名主体，保留两份原始内容和原有配对元数据。
+                auto still=[](DWORD k){return k==8||k==10||k==18;};
+                const bool pair=files.size()==2&&((still(files[0].kind)&&files[1].kind==12)||
+                    (still(files[1].kind)&&files[0].kind==12));
+                if(files.size()>1&&!pair)swprintf_s(d.cFileName,L"NekoClip-%016llX-%03u.%s",nonce,i+1,ext);
                 else swprintf_s(d.cFileName,L"NekoClip-%016llX.%s",nonce,ext);
             }
             return block(out,buffer.get(),length);

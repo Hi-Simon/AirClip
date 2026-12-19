@@ -33,6 +33,23 @@ pub enum State {
     OtherVersion,
 }
 
+// 先等本地所有上传流写完。无回复时只读设备登记状态，主请求返回时由调用方停止这项复核。
+pub(crate) async fn observe_upload(
+    uploaded: tokio::sync::oneshot::Receiver<()>,
+    mut state: impl AsyncFnMut() -> Check<State>,
+) -> Check<()> {
+    uploaded.await.map_err(|_| "映像上传中断")?;
+    let mut delay = Duration::from_millis(1500);
+    loop {
+        tokio::time::sleep(delay).await;
+        match timeout(Duration::from_secs(4), state()).await {
+            Ok(Ok(State::TrialVersion)) => return Ok(()),
+            Ok(Ok(State::OtherVersion)) => return Err("出现其他版本，停止本次加载"),
+            _ => delay = (delay * 2).min(Duration::from_secs(12)),
+        }
+    }
+}
+
 fn classify(data: &Value) -> Check<State> {
     let entries = data
         .as_dictionary()
@@ -291,6 +308,13 @@ impl<N: RsdProvider> Session<N> {
         Ok(req)
     }
     pub async fn load(&mut self, request: CryptexInstallRequest) -> Check<()> {
+        self.load_observed(request, |_| {}).await
+    }
+    pub(crate) async fn load_observed(
+        &mut self,
+        request: CryptexInstallRequest,
+        notify: impl FnMut(super::transport::UploadStage),
+    ) -> Check<()> {
         if request.persistence != 0 || request.nonce_persistence != 0 {
             return Err("本轮不允许持久加载");
         }
@@ -306,23 +330,14 @@ impl<N: RsdProvider> Session<N> {
             .connect_to_service_port(service.port)
             .await
             .map_err(|_| "无法连接映像加载服务")?;
-        let mut attempt = Box::pin(super::transport::submit(socket, request));
-        loop {
-            tokio::select! {
-                result=&mut attempt=>return result,
-                _=tokio::time::sleep(Duration::from_secs(24))=>{
-                    // 复用同一条已验证的开发连接，不启动第二次加载，也不重发签名材料。
-                    match timeout(Duration::from_secs(4),self.state()).await {
-                        Ok(Ok(State::TrialVersion))=>{
-                            println!("同一会话已独立确认目标版本，继续新连接复核");
-                            return Ok(());
-                        }
-                        Ok(Ok(State::OtherVersion))=>return Err("出现其他版本，停止当前试验"),
-                        Ok(Ok(State::Absent))=>println!("同一会话复查时尚未登记映像"),
-                        _=>println!("映像服务仍在处理，无法并行确定登记状态"),
-                    }
-                }
-            }
+        let (sent, uploaded) = tokio::sync::oneshot::channel();
+        let attempt = super::transport::submit(socket, request, sent, notify);
+        // 等所有上传流写完才开始核实，不和上传争用隧道。核实期间仍持续接收主请求应答。
+        let confirm = observe_upload(uploaded, async || self.state().await);
+        tokio::select! {
+            biased;
+            result = Box::pin(attempt) => result,
+            result = Box::pin(confirm) => result,
         }
     }
     pub async fn remove(&mut self) -> Check<()> {
@@ -346,6 +361,14 @@ impl<N: RsdProvider> Session<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installation_requires_both_features_regardless_of_os_label() {
+        for a in [true, false] {
+            for b in [true, false] {
+                assert_eq!(can_install(a, b), a && b);
+            }
+        }
+    }
     fn versions(versions: &[&str]) -> Value {
         let mut reply = plist::Dictionary::new();
         let rows = versions

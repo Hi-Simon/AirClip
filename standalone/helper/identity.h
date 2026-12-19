@@ -7,7 +7,6 @@ using Hash = std::array<BYTE,32>;
 constexpr DWORD maxBytes=(MAXDWORD&~3u)-44u;
 constexpr DWORD maxItems=1024;
 constexpr DWORD blockSize=65536;
-constexpr DWORD lifeMs=120000;
 constexpr DWORD readMs=39000;
 constexpr wchar_t marker[]=L"NekoClip.Files.2";
 struct Handle {

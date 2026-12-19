@@ -63,6 +63,14 @@ fn token(index: u32, ip: [u8; 4], guid: [u8; 16], phone: [u8; 32], key: [u8; 32]
     h.update(key);
     h.finalize().into()
 }
+// 配对标识只用于独立版跨已获准网络复核同一部手机。它不能用来连接网络或证明对端身份。
+fn paired_owner(phone: [u8; 32], public: [u8; 32]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"NekoClip/Desktop/ImageOwner/1\0");
+    h.update(phone);
+    h.update(public);
+    h.finalize().into()
+}
 #[derive(Clone, Copy)]
 pub struct Scope {
     pub lan: Lan,
@@ -70,8 +78,26 @@ pub struct Scope {
     pub digest: [u8; 32],
     // 仅用于同一网络重新分配地址后的只读恢复核查，不能授权挂载或剪贴板访问。
     pub recovery_peer: [u8; 32],
+    #[allow(dead_code)]
+    pub(crate) image_owner: [u8; 32],
 }
 impl Scope {
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn fixture(index: u8, owner: u8) -> Self {
+        Self {
+            lan: Lan {
+                ip: std::net::Ipv4Addr::new(192, 0, 2, index),
+                v6: None,
+                prefix: 24,
+                index: index.into(),
+            },
+            guid: [index; 16],
+            digest: [index; 32],
+            recovery_peer: [index; 32],
+            image_owner: [owner; 32],
+        }
+    }
     pub fn local(index: u32, expected: Option<[u8; 32]>) -> Result<Self> {
         let lan = Lan::choose(index).map_err(|_| Fault::WirelessBinding)?;
         let guid = network(index)?;
@@ -98,6 +124,7 @@ impl Scope {
             guid,
             digest,
             recovery_peer,
+            image_owner: paired_owner(record.phone, record.key.e_public_key.to_bytes()),
         })
     }
     pub fn current(&self) -> Result<()> {
@@ -126,6 +153,13 @@ impl Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_roaming_receipt_binds_both_halves_of_the_pair() {
+        let owner = paired_owner([1; 32], [2; 32]);
+        assert_ne!(owner, paired_owner([2; 32], [2; 32]));
+        assert_ne!(owner, paired_owner([1; 32], [1; 32]));
+        assert_ne!(owner, token(0, [0; 4], [0; 16], [1; 32], [2; 32]));
+    }
     #[test]
     fn binding_is_scoped_to_the_pair_and_current_lan() {
         let one = token(5, [1; 4], [2; 16], [3; 32], [4; 32]);

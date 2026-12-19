@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <ws2tcpip.h>
 #include <shellapi.h>
+#include <wtsapi32.h>
 #include <dwmapi.h>
 #include <objidl.h>
 #include <cstdint>
@@ -15,20 +16,25 @@
 #include <mutex>
 #include "network.h"
 #include "panel.h"
+#include "desktop/login.h"
+#include "desktop/update.h"
 
 namespace ui {
 using namespace panel;
 constexpr wchar_t title[]=L"NekoClip · 无线剪贴板";
 constexpr wchar_t windowClass[]=L"NekoClip.Desktop.Panel.v1";
+constexpr wchar_t checkClass[]=L"NekoClip.Desktop.Check.v1";
 constexpr UINT trayEvent=WM_APP+31,update=WM_APP+32,finished=WM_APP+33;
-constexpr UINT refreshTimer=54,missingTimer=55;
-enum Request:UINT{Init,Refresh,Enable,Disable,FilesOn,FilesOff,Pause,Resume,Retry,Trust,Quit,Snapshot,Idle};
+constexpr UINT refreshTimer=54,missingTimer=55,monitorTimer=56;
+enum Request:UINT{Init,Refresh,Enable,Disable,FilesOn,FilesOff,Pause,Resume,Retry,Trust,Quit,Snapshot,Idle,ForgetAll,ForgetBase=0x100,ForgetLast=0x11f};
+using Known=unsigned(*)(UINT,wchar_t*,UINT);
 using Command=unsigned(*)(UINT,const network::Route*);
 struct Inbox {
     std::atomic<HWND> window{};
     std::mutex lock;
     wchar_t message[320]{};
     unsigned tone{};
+    bool signaled{};
 } inbox;
 extern "C" void nc_status(const wchar_t* text,unsigned level) noexcept {
     const auto hwnd=inbox.window.load();
@@ -36,13 +42,30 @@ extern "C" void nc_status(const wchar_t* text,unsigned level) noexcept {
     std::lock_guard guard(inbox.lock);
     wcsncpy_s(inbox.message,text,_TRUNCATE);
     inbox.tone=level;
-    PostMessageW(hwnd,update,0,0);
+    if(!inbox.signaled)inbox.signaled=PostMessageW(hwnd,update,0,0)!=FALSE;
 }
 extern "C" void nc_done(unsigned result) noexcept {
     if(auto hwnd=inbox.window.load())PostMessageW(hwnd,finished,result,0);
 }
+extern "C" void nc_update_wake() noexcept {
+    if(auto hwnd=inbox.window.load())PostMessageW(hwnd,software::wake,0,0);
+}
 struct App {
+    software::Control upgrade{};
+    bool restartRequested{},restartSafe{},manualCheck{},probe{};
     Command command{};
+    Known known{};
+    login::Registry runKey;
+    std::wstring path;
+    UINT retryMillis=2000;
+    bool initialized{},quiet{},registered{},suspended{},locked{},disconnected{};
+    std::wstring tag;
+    void readLogin(){
+        auto current=login::read(runKey,path);
+        state.loginOn=current==login::State::on;
+        state.loginConflict=current==login::State::conflict;
+        state.loginUnavailable=current==login::State::unavailable;
+    }
     HWND main{};
     HICON icon{};
     float scale=1.0f;
@@ -65,16 +88,40 @@ struct App {
             if(btn)MoveWindow(btn,px(item.x),px(item.y),px(item.w),px(item.h),FALSE);
         }
     }
+    void monitor(){
+        KillTimer(main,monitorTimer);
+        if(!registered)registered=WTSRegisterSessionNotification(main,NOTIFY_FOR_THIS_SESSION)!=FALSE;
+        if(!watch.ready){
+            watch.stop();
+            watch.begin(main);
+        }
+        state.monitoring=registered&&watch.ready;
+        if(!state.monitoring){
+            SetTimer(main,monitorTimer,retryMillis,nullptr);
+            retryMillis=std::min(60000u,retryMillis*2);
+        }
+    }
     void redraw(){
+        EnableWindow(GetDlgItem(main,201),state.has(online));
+        // 仅对辅助技术公开固定状态，不带网络名、配对码或剪贴板内容。
+        auto summary=std::wstring(state.badge());
+        if(summary!=tag){
+            tag=summary;
+            SetWindowTextW(GetDlgItem(main,201),tag.c_str());
+        }
         for(auto& item:items){
             HWND child=GetDlgItem(main,item.id);
             SetWindowTextW(child,state.button(item.id));
             EnableWindow(child,state.can(item.id));
         }
-        RedrawWindow(main,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+        if(IsWindowVisible(main))RedrawWindow(main,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
         if(state.tray){
-            swprintf_s(notify.szTip,L"NekoClip · %s",state.badge());
-            Shell_NotifyIconW(NIM_MODIFY,&notify);
+            wchar_t tip[128]{};
+            swprintf_s(tip,L"NekoClip · %s",state.badge());
+            if(wcscmp(tip,notify.szTip)!=0){
+                wcscpy_s(notify.szTip,tip);
+                Shell_NotifyIconW(NIM_MODIFY,&notify);
+            }
         }
     }
     void tray(){
@@ -85,31 +132,37 @@ struct App {
         notify.hIcon=icon;
         wcscpy_s(notify.szTip,L"NekoClip");
         state.tray=Shell_NotifyIconW(NIM_ADD,&notify)!=FALSE;
-        if(!state.tray&&!IsWindowVisible(main)&&state.flags)restore();
+        if(!state.tray&&!IsWindowVisible(main)&&!state.closing&&initialized)restore();
     }
-    void restore()const{
-        ShowWindow(main,SW_RESTORE);SetForegroundWindow(main);
+    void restore(){
+        if(!state.diagnostic)readLogin();
+        ShowWindow(main,SW_RESTORE);SetForegroundWindow(main);sync(Refresh);
     }
     void menu(){
         if(state.closing||modal)return;
         const auto popup=CreatePopupMenu();
         if(!popup)return;
-        AppendMenuW(popup,MF_STRING,107,L"打开 NekoClip");
-        if(state.has(enabled))AppendMenuW(popup,MF_STRING,suspend,state.button(suspend));
+        AppendMenuW(popup,MF_STRING,4001,L"打开 NekoClip");
+        AppendMenuW(popup,MF_GRAYED,0,state.badge());
+        if(state.has(enabled)){
+            AppendMenuW(popup,MF_STRING,suspend,state.button(suspend));
+            if(!state.has(paused))AppendMenuW(popup,MF_STRING,retry,state.button(retry));
+        }
         AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+        if(!state.diagnostic)AppendMenuW(popup,MF_STRING,upgrades,state.staged()?L"重启安装更新…":L"版本与更新…");
         AppendMenuW(popup,MF_STRING,quit,L"退出");
         POINT at{};GetCursorPos(&at);
         SetForegroundWindow(main);
         int id=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_RIGHTBUTTON,at.x,at.y,0,main,nullptr);
         DestroyMenu(popup);
         PostMessageW(main,WM_NULL,0,0);
-        if(id==107)restore();else if(id)click(id);
+        if(id==4001)restore();else if(id)click(id);
     }
     bool sync(Request reason){
-        if(state.closing)return true;
+        if(state.closing||(!initialized&&reason!=Init))return true;
         std::wstring label;
         const auto before=route;
-        route=network::inspect(watch.ready,label);
+        route=network::inspect(state.monitoring,label);
         if((reason==Enable||reason==Trust) && (!route.epoch||route.epoch!=before.epoch||
            before.index!=route.index||before.id!=route.id||before.kind!=route.kind)){
             reason=Refresh;
@@ -127,7 +180,8 @@ struct App {
             state.detail.clear();state.tone=0;
         }
         // 网络中心可能比 DHCP 晚就绪。仅在缺少配置时低频复查。
-        if(!state.has(online)&&watch.ready)SetTimer(main,missingTimer,15000,nullptr);
+        if(!state.has(online)&&state.monitoring&&!state.locked&&(state.has(enabled|pending)||IsWindowVisible(main)))
+            SetTimer(main,missingTimer,15000,nullptr);
         else KillTimer(main,missingTimer);
         redraw();return true;
     }
@@ -147,23 +201,118 @@ struct App {
     void close(){
         if(state.closing)return;
         state.closing=true;
+        KillTimer(main,software::timer);
         redraw();command(Quit,&route);
     }
+    void trustCurrent(){
+        if(!state.has(online)||state.has(trusted))return;
+        if(confirm(L"将以下网络加入可信列表吗？\n\n"+state.network+
+            L"\n\n开启同步时，返回任一已确认网络会自动连接已配对的手机。已有记录保持不变。"))sync(Trust);
+    }
+    void manage(){
+        if(state.closing||modal)return;
+        const auto popup=CreatePopupMenu();
+        if(!popup)return;
+        AppendMenuW(popup,MF_STRING|((state.has(online)&&!state.has(trusted))?0:MF_GRAYED),Trust,
+                    state.has(trusted)?L"当前网络已受信任":L"添加当前网络…");
+        if(state.count()){
+            AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(popup,MF_GRAYED,0,L"点选移除，配对保留");
+        }
+        for(UINT i=0;i<state.count();++i){
+            wchar_t name[49]{};
+            auto kind=known(i,name,49);
+            if(!kind)break;
+            std::wstring label=std::to_wstring(i+1)+L"   ";
+            if(kind==2)label+=L"当前  ·  ";
+            if(!name[0])label+=L"已保存的网络";
+            for(const wchar_t* cp=name;*cp;++cp){
+                if(*cp==L'&')label+=L'&';
+                label+=*cp;
+            }
+            AppendMenuW(popup,MF_STRING,ForgetBase+i,label.c_str());
+        }
+        if(state.count()>1){
+            AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(popup,MF_STRING,ForgetAll,L"移除全部可信网络…");
+        }
+        RECT r{};GetWindowRect(GetDlgItem(main,networks),&r);
+        modal=true;
+        UINT id=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_RIGHTALIGN|TPM_RIGHTBUTTON,r.right,r.bottom,0,main,nullptr);
+        modal=false;
+        DestroyMenu(popup);
+        if(!id||state.closing)return;
+        if(id==Trust){trustCurrent();return;}
+        bool all=id==ForgetAll;
+        if(!all && (id<ForgetBase || id>ForgetLast))return;
+        wchar_t name[49]{};
+        auto which=all?0:known(id-ForgetBase,name,49);
+        if(!all&&!which)return;
+        std::wstring prompt=all?L"移除全部可信网络并关闭同步吗？":
+            L"移除已保存的网络 "+std::to_wstring(id-ForgetBase+1)+L"  "+name+L" 吗？";
+        if((which==2||all)&&state.has(pending))
+            prompt+=L"\n\n仍有临时映像待复核。建议先关闭同步并等待完成。移除后须回到可信网络才能处理。";
+        if(confirm(prompt+L"\n\n移除后不会在该网络自动连接。手机配对保留。",false))
+            sync(static_cast<Request>(id));
+    }
+    void sessionChanged(){
+        state.locked=locked||suspended||disconnected;
+        network::blocked=state.locked;
+        network::dirty();
+        if(state.locked){
+            KillTimer(main,refreshTimer);KillTimer(main,missingTimer);
+            sync(Refresh);
+        }
+    }
+    void versions(){
+        if(state.diagnostic||state.closing||modal)return;
+        if(!IsWindowVisible(main))restore();
+        software::read(state,upgrade);
+        modal=true;
+        const auto id=software::choose(main,state);
+        modal=false;
+        if(state.closing)return;
+        if(id==software::restart&&state.staged()&&!state.locked){
+            if(confirm(L"现在安装已验证的独立版更新吗？\n\n请先完成文件粘贴。程序会停止同步，复核临时映像后再重启。手机配对、可信网络和开关设置都会保留。",false)){
+                restartRequested=true;
+                close();
+            }
+        }else if(id==software::manual||id==software::toggleAuto){
+            manualCheck=id==software::manual;
+            software::read(state,upgrade,id);
+            software::schedule(main,state,id==software::toggleAuto);
+            redraw();
+            if(state.checkFailed()&&!state.checking()){
+                manualCheck=false;
+                MessageBoxW(main,state.updateText.c_str(),L"NekoClip · 更新",MB_OK|MB_ICONWARNING);
+            }
+        }
+    }
     void click(int id){
-        if(modal||state.closing||id<toggle||id>quit||!state.can(id))return;
+        if(modal||state.closing||id<toggle||id>upgrades||!state.can(id))return;
         switch(id){
+        case upgrades:versions();break;
+        case networks:manage();break;
+        case autostart:{
+            const bool enable=!state.loginOn;
+            if(enable&& !confirm(L"登录 Windows 时自动启动 NekoClip 吗？\n\n只在当前用户登录时收到托盘。沿用同步开关、暂停状态和可信网络。可在这里关闭。",false))break;
+            auto result=login::set(runKey,path,enable);
+            readLogin();redraw();
+            if(!result)MessageBoxW(main,L"未能更改登录启动项，请核对程序路径和当前 Windows 用户权限。",title,MB_OK|MB_ICONWARNING);
+            break;
+        }
         case toggle:
             if(state.has(enabled))sync(Disable);
             else if(confirm(L"只在本人可信的局域网启用。当前网络为\n"+state.network+
                 L"\n\n首次配对需要 iPhone 开发者模式。开发配对的访问范围大于剪贴板。"
-                L"系统会识别已配对手机，缺少资源时从 GitHub 社区仓库 DeveloperDiskImage 及 Apple 证书仓库下载约 17 MiB。"
-                L"仅在有权使用时开启。设备个性化签名按需提交至 Apple，开发者映像临时加载。"
-                L"\n\n两端解锁时自动双向替换新复制的纯文本、富文本和图片。未标记的密码、验证码和截图也可能同步。"
-                L"以后打开本程序会在此网络自动重连。关闭同步保留配对。\n\n确认开启吗？"))sync(Enable);
+                L"自动识别 iOS 版本。缺少资源时从 GitHub 社区仓库 DeveloperDiskImage 和 Apple 证书仓库下载约 17 MiB。仅在有权使用时开启。"
+                L"按需向 Apple 提交设备签名信息，临时加载开发者映像。"
+                L"\n\n两端解锁时自动双向替换新复制的纯文本、富文本和图片。未标记的密码、验证码和截图也可能同步。原图和内嵌图片可能包含拍摄位置等元数据。"
+                L"以后回到已确认的可信网络会自动重连。关闭同步保留配对。\n\n确认开启吗？"))sync(Enable);
             break;
         case files:
             if(state.has(fileSync))sync(FilesOff);
-            else if(confirm(L"允许双向同步文件吗？\n\n在资源管理器复制支持的本地文件（包括 PDF、Office 和 ZIP）后，iPhone 可能立即取得内容，即使没有点粘贴。\n\n手机复制的受支持附件会替换电脑剪贴板。2 分钟内在资源管理器粘贴，预览也可能触发下载。仅打开可信文件。",false))
+            else if(confirm(L"允许双向同步文件吗？\n\n在资源管理器复制或剪切支持的本地文件及文件夹（以 ZIP 发送，保留源文件）后，iPhone 可能立即取得内容，即使没有点粘贴。\n\n手机复制的受支持附件会替换电脑剪贴板。保持连接可在资源管理器重复粘贴，预览也可能触发下载。仅打开可信文件。",false))
                 sync(FilesOn);
             break;
         case suspend:
@@ -171,16 +320,17 @@ struct App {
             else sync(state.has(paused)?Resume:Pause);
             break;
         case retry:
-            if(state.needTrust()){
-                if(confirm(L"将这台电脑信任的同步网络更换为\n"+state.network+
-                        L"\n\n新网络将取代原记录，已启用时会自动重连。请确认是你本人可信的局域网。"))sync(Trust);
-            }else sync(state.has(enabled)?Retry:Refresh);
+            if(state.needTrust())trustCurrent();
+            else if(state.has(enabled)&&state.has(trusted)&&!state.has(paused)){
+                if(state.has(paired)||confirm(L"要在当前网络重新发起一次无线开发配对吗？仅在自己的 iPhone 上输入本次配对码。开发配对权限大于剪贴板。"))sync(Retry);
+            }else sync(Refresh);
             break;
         case quit:close();break;
         }
     }
     void dispose(){
         inbox.window=nullptr;watch.stop();
+        if(registered){WTSUnRegisterSessionNotification(main);registered=false;}
         if(state.tray)Shell_NotifyIconW(NIM_DELETE,&notify);
         if(icon){DestroyIcon(icon);icon=nullptr;}
     }
@@ -197,7 +347,7 @@ struct App {
     }
     LRESULT message(UINT msg,WPARAM wp,LPARAM lp){
         if(msg==taskbar&&taskbar){tray();redraw();return 0;}
-        if(msg==show&&show){restore();return 0;}
+        if(msg==show&&show&&initialized){restore();return 0;}
         switch(msg){
         case WM_CREATE:{
             taskbar=RegisterWindowMessageW(L"TaskbarCreated");
@@ -210,6 +360,8 @@ struct App {
                 if(!CreateWindowExW(0,L"BUTTON",state.button(item.id),WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
                     0,0,0,0,main,reinterpret_cast<HMENU>(INT_PTR(item.id)),GetModuleHandleW(nullptr),nullptr))return -1;
             }
+            if(!CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,main,
+                reinterpret_cast<HMENU>(INT_PTR(201)),GetModuleHandleW(nullptr),nullptr))return -1;
             layout();return 0;
         }
         case WM_DPICHANGED:{
@@ -223,7 +375,7 @@ struct App {
         case WM_PAINT:paint();return 0;
         case WM_DRAWITEM:{
             auto item=reinterpret_cast<DRAWITEMSTRUCT*>(lp);
-            if(item&&item->CtlID>=toggle&&item->CtlID<=quit){
+            if(item&&item->CtlID>=toggle&&item->CtlID<=upgrades){
                 Graphics g(item->hDC);configure(g,scale);
                 button(g,state,int(item->CtlID),item->itemState&ODS_SELECTED,(item->itemState&ODS_FOCUS)&&!(item->itemState&ODS_NOFOCUSRECT));
                 return TRUE;
@@ -240,23 +392,54 @@ struct App {
             if(!modal){if(state.has(enabled)&&state.tray&&!state.closing)ShowWindow(main,SW_HIDE);else close();}
             return 0;
         case WM_QUERYENDSESSION:return TRUE;
-        case WM_ENDSESSION:if(wp)close();return 0;
+        case WM_ENDSESSION:if(wp){restartRequested=false;close();}return 0;
         case WM_DESTROY:dispose();PostQuitMessage(0);return 0;
         case trayEvent:
+            if(!initialized)return 0;
             if(lp==WM_LBUTTONUP)restore();
             if(lp==WM_RBUTTONUP)menu();
             return 0;
+        case WM_WTSSESSION_CHANGE:
+            switch(wp){
+            case WTS_SESSION_LOCK:locked=true;break;
+            case WTS_SESSION_UNLOCK:locked=false;break;
+            case WTS_CONSOLE_DISCONNECT:case WTS_REMOTE_DISCONNECT:disconnected=true;break;
+            case WTS_CONSOLE_CONNECT:case WTS_REMOTE_CONNECT:disconnected=false;break;
+            default:return 0;
+            }
+            sessionChanged();return 0;
         case WM_POWERBROADCAST:
-            if(wp==PBT_APMRESUMEAUTOMATIC||wp==PBT_APMSUSPEND)network::dirty();
+            if(wp==PBT_APMSUSPEND){suspended=true;sessionChanged();}
+            if(wp==PBT_APMRESUMEAUTOMATIC||wp==PBT_APMRESUMESUSPEND){suspended=false;sessionChanged();}
             return TRUE;
         case network::changed:
             network::sent=false;
-            SetTimer(main,refreshTimer,400,nullptr);return 0;
+            if(!state.locked)SetTimer(main,refreshTimer,320,nullptr);
+            return 0;
+        case software::wake:
+            if(!state.closing&&!state.diagnostic){
+                software::read(state,upgrade);
+                software::schedule(main,state,false);
+                redraw();
+                if(manualCheck&&!state.checking()){
+                    manualCheck=false;
+                    if(!modal&&IsWindowVisible(main)&&!state.locked)
+                        MessageBoxW(main,state.updateText.c_str(),L"NekoClip · 更新",
+                            MB_OK|(state.checkFailed()?MB_ICONWARNING:MB_ICONINFORMATION));
+                }
+            }
+            return 0;
         case WM_TIMER:
+            if(wp==software::timer&&!state.diagnostic&&!state.closing){
+                software::read(state,upgrade,software::automatic);
+                software::schedule(main,state,false);
+                redraw();return 0;
+            }
+            if(wp==monitorTimer){monitor();sync(Refresh);return 0;}
             if(wp==refreshTimer||wp==missingTimer){KillTimer(main,wp);sync(Refresh);}
             return 0;
         case update:{
-            {std::lock_guard guard(inbox.lock);state.detail=inbox.message;state.tone=inbox.tone;}
+            {std::lock_guard guard(inbox.lock);state.detail=inbox.message;state.tone=inbox.tone;inbox.signaled=false;}
             // 配对或回执可能已改变。只刷新指示，不触发新的网络选择或授权。
             state.flags=command(Snapshot,&route)|(state.flags&error);
             redraw();return 0;
@@ -264,8 +447,9 @@ struct App {
         case finished:
             if(wp==3){state.flags=command(Idle,&route);redraw();return 0;}
             if(!state.closing&&wp!=2)return 0;
+            restartSafe=restartRequested&&wp==0;
             if(wp)MessageBoxW(main,wp==1?
-                L"已停止同步，仍有临时映像待复核。下次启动时请连接原网络并解锁 iPhone。":
+                L"已停止同步，仍有临时映像待复核。下次启动时请连接可信网络并解锁 iPhone。":
                 L"同步服务已意外停止，独立版将退出。",title,MB_OK|MB_ICONWARNING);
             DestroyWindow(main);return 0;
         }
@@ -282,22 +466,33 @@ struct App {
         catch(...){return msg==WM_CREATE?-1:0;}
     }
     int run(){
-        WNDCLASSW wc{};wc.lpfnWndProc=wnd;wc.lpszClassName=windowClass;
+        WNDCLASSW wc{};wc.lpfnWndProc=wnd;wc.lpszClassName=state.diagnostic?checkClass:windowClass;
         wc.hInstance=GetModuleHandleW(nullptr);wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         if(!RegisterClassW(&wc))return 1;
         scale=GetDpiForSystem()/96.0f;
         auto r=rect();
-        RECT area{};SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0);
+        RECT area{};
+        if(!SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0))
+            area={0,0,GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)};
         const int w=r.right-r.left,h=r.bottom-r.top;
-        if(!CreateWindowExW(0,windowClass,title,style,std::max(area.left,(area.left+area.right-w)/2),
+        if(!CreateWindowExW(0,wc.lpszClassName,state.diagnostic?L"NekoClip · 托盘诊断":title,style,std::max(area.left,(area.left+area.right-w)/2),
             std::max(area.top,(area.top+area.bottom-h)/2),w,h,nullptr,nullptr,wc.hInstance,this))return 1;
+        if(probe){DestroyWindow(main);return 0;}
         DWORD corners=2;DwmSetWindowAttribute(main,33,&corners,sizeof(corners));
-        watch.begin(main);
-        if(!watch.ready){DestroyWindow(main);return 1;}
+        monitor();
+        if(!state.diagnostic){path=login::command();readLogin();}
         inbox.window=main;
         tray();
         if(!sync(Init)){DestroyWindow(main);return 0;}
-        ShowWindow(main,SW_SHOWNORMAL);
+        initialized=true;
+        if(!state.diagnostic){
+            software::read(state,upgrade);
+            software::schedule(main,state,true);
+            redraw();
+        }
+        if(!quiet||!state.tray){
+            ShowWindow(main,SW_SHOWNORMAL);redraw();
+        }
         MSG m{};
         while(GetMessageW(&m,nullptr,0,0)>0){
             if(m.message==WM_KEYDOWN&&m.wParam==VK_ESCAPE){
@@ -306,15 +501,20 @@ struct App {
             if(!IsDialogMessageW(main,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
         }
         if(IsWindow(main))DestroyWindow(main);
-        return 0;
+        return restartSafe?2:0;
     }
 };
-extern "C" int nc_window(Command callback,const wchar_t* version) noexcept {
-    HANDLE single=CreateMutexW(nullptr,FALSE,L"Local\\NekoClip.Desktop.1");
+extern "C" int nc_window(Command callback,const wchar_t* version,Known names,unsigned mode,software::Control upgrade) noexcept {
+    const bool probe=mode==3;
+    const unsigned background=probe?2:(mode>=4?mode-4:mode);
+    HANDLE single=CreateMutexW(nullptr,FALSE,probe?nullptr:background==2?L"Local\\NekoClip.Desktop.Check.1":L"Local\\NekoClip.Desktop.1");
     if(!single)return 1;
-    if(GetLastError()==ERROR_ALREADY_EXISTS){
-        auto other=FindWindowW(windowClass,nullptr);
-        if(other)PostMessageW(other,RegisterWindowMessageW(L"NekoClip.Desktop.Activate.v1"),0,0);
+    if(!probe&&GetLastError()==ERROR_ALREADY_EXISTS){
+        auto other=FindWindowW(background==2?checkClass:windowClass,nullptr);
+        if(other && !background)PostMessageW(other,RegisterWindowMessageW(L"NekoClip.Desktop.Activate.v1"),0,0);
+        CloseHandle(single);return 0;
+    }
+    if(background!=2&&upgrade&&(upgrade((mode>=4?12u:10u)+background,nullptr,0)&16)){
         CloseHandle(single);return 0;
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -328,7 +528,7 @@ extern "C" int nc_window(Command callback,const wchar_t* version) noexcept {
             ULONG_PTR hook{};
             if(output.NotificationHook(&hook)==Ok){
                 try{
-                    App app;app.command=callback;app.state.version=version;rc=app.run();
+                    App app;app.upgrade=upgrade;app.probe=probe;app.command=callback;app.known=names;app.quiet=background!=0;app.state.diagnostic=background==2;app.state.version=version;rc=app.run();
                 }catch(...){rc=1;}
                 output.NotificationUnhook(hook);
             }

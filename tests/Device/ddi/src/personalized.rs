@@ -359,20 +359,40 @@ impl<N: RsdProvider> Session<N> {
         &mut self,
         request: Prepared,
         allowed: impl Fn() -> Check<()>,
+        notify: impl FnMut(super::super::transport::UploadStage),
     ) -> Check<()> {
         self.personal_empty().await?;
         allowed()?;
         let mut mounter = self.mount_service().await?;
-        mounter
-            .upload_image(TYPE, &request.image, request.ticket.to_vec())
-            .await
-            .map_err(|_| "个性化映像未上传完成")?;
-        unlocked(&mut self.lock).await?;
-        allowed()?;
-        mounter
-            .mount_image(TYPE, request.ticket.to_vec(), Some(request.cache), None)
-            .await
-            .map_err(|_| "设备未确认个性化映像挂载")
+        let size = request.image.len();
+        if size == 0 {
+            return Err("个性化映像不能为空");
+        }
+        let progress = super::super::transport::Upload::default();
+        let upload = async {
+            mounter
+                .upload_image_with_progress(
+                    TYPE,
+                    &request.image,
+                    request.ticket.to_vec(),
+                    |((index, _), ())| {
+                        // idevice 0.1.68 的回调报告已写入的 64 KiB 分片下标，从 0 开始。
+                        progress.written((index + 1).saturating_mul(64 * 1024).min(size));
+                        std::future::ready(())
+                    },
+                    (),
+                )
+                .await
+                .map_err(|_| "个性化映像未上传完成")?;
+            progress.submitted();
+            unlocked(&mut self.lock).await?;
+            allowed()?;
+            mounter
+                .mount_image(TYPE, request.ticket.to_vec(), Some(request.cache), None)
+                .await
+                .map_err(|_| "设备未确认个性化映像挂载")
+        };
+        progress.supervise(upload, notify).await
     }
     pub(crate) async fn owned_image(&mut self, personal: Option<[u8; 32]>) -> Check<State> {
         match personal {

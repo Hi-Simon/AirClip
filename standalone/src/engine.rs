@@ -21,6 +21,7 @@ pub struct Direct {
     notices: mpsc::Receiver<()>,
     limit: usize,
     text: Option<crate::rich::Offer>,
+    mixed: Option<crate::mixed::Composition>,
     picture: Option<Offer>,
     files: Option<crate::document::Batch>,
     confirming_files: bool,
@@ -80,6 +81,7 @@ impl Direct {
             notices,
             limit,
             text: None,
+            mixed: None,
             picture: None,
             files: None,
             confirming_files: false,
@@ -101,6 +103,7 @@ impl Phone for Direct {
         if limit.is_some() {
             self.session.link.scope.current()?;
             self.text = None;
+            self.mixed = None;
             self.picture = None;
             self.files = None;
             // 只对已经明确确认的小型纯文本取内嵌快照，其余走带版本核对的按需通道。
@@ -112,11 +115,20 @@ impl Phone for Direct {
             .get_with_policy(GENERAL_PASTEBOARD, Policy::AllPromised)
             .await
             .map_err(|_| Fault::Disconnected)?;
-        let accepted = crate::rich::inspect(&meta);
+        let confirm = std::mem::take(&mut self.confirming_files);
+        self.mixed = if confirm {
+            None
+        } else {
+            crate::mixed::inspect(&meta)
+        };
+        let accepted = self
+            .mixed
+            .as_ref()
+            .map(|m| m.offer)
+            .or_else(|| crate::rich::inspect(&meta));
         self.text = accepted.filter(|o| o.delay());
         self.picture = media::inspect(&meta);
-        let confirm = std::mem::take(&mut self.confirming_files);
-        self.files = if crate::gate::plan().files {
+        self.files = if crate::gate::plan().files && self.mixed.is_none() {
             if confirm {
                 crate::document::batch_for(&meta, true)
             } else {
@@ -178,6 +190,9 @@ impl Phone for Direct {
         if self.text != Some(c.offer) || !live() {
             return None;
         }
+        if let Some(mixed) = &self.mixed {
+            return mixed.render(&mut self.session, c, live).await;
+        }
         let ok = || live();
         if !ok() {
             return None;
@@ -186,16 +201,54 @@ impl Phone for Direct {
             crate::wire::load(&mut self.session, 0, c.source.uti, c.source.size, ok).await
         else {
             if ok() {
-                crate::ipc::status("未能从 iPhone 取回文字 · 请保持解锁后重试", "warn", "pause");
+                crate::ipc::item_status(
+                    "未能从 iPhone 取回文字 · 请保持解锁后重试",
+                    "warn",
+                    "pause",
+                );
             }
             return None;
         };
         if !ok() {
             return None;
         }
-        let prepared = crate::rich::prepare(c, data);
+        let prepared = if let Some(archive) = c.archive() {
+            let html = crate::rich::notes_html(c, data)?;
+            let mut slots = Vec::new();
+            let clean = crate::markup::notes_html(&html, &mut slots)?;
+            if slots.is_empty() {
+                Some(clean)
+            } else {
+                // 在第二次 RESOLVE 之前再核对目标、锁屏和内容代次。交付后由会话层复查。
+                if !ok()
+                    || !self.unlocked().await.ok()?
+                    || self.read(None).await.ok()?.revision != c.offer.revision
+                    || self.text != Some(c.offer)
+                    || !ok()
+                {
+                    return None;
+                }
+                let blob =
+                    crate::wire::load(&mut self.session, 0, archive.uti, archive.size, ok).await;
+                if !ok() {
+                    return None;
+                }
+                let composed =
+                    blob.and_then(|bytes| crate::webarchive::compose(&clean, &slots, &bytes));
+                if composed.is_none() && ok() {
+                    crate::ipc::item_status(
+                        "备忘录图片未匹配 · 仅保留可用的文字和样式",
+                        "warn",
+                        "pause",
+                    );
+                }
+                Some(composed.unwrap_or(clean))
+            }
+        } else {
+            crate::rich::prepare(c, data)
+        };
         if prepared.is_none() && ok() {
-            crate::ipc::status("文字编码或样式不受支持 · 可试纯文本粘贴", "warn", "pause");
+            crate::ipc::item_status("文字编码或样式不受支持 · 可试纯文本粘贴", "warn", "pause");
         }
         prepared
     }
@@ -232,10 +285,11 @@ impl Phone for Direct {
             return None;
         }
         let entry = doc.files.get(index)?;
+        let (source, uti) = doc.source(index)?;
         crate::wire::download(
             &mut self.session,
-            index,
-            entry.uti()?,
+            source,
+            uti,
             entry.size,
             crate::bridge::document_allowed,
             t,
@@ -249,9 +303,14 @@ impl Phone for Direct {
         self.confirming_files = true;
         ok
     }
-    async fn provide_picture(&mut self, version: u32) -> Result<Option<usize>> {
+    async fn provide_picture(
+        &mut self,
+        version: u32,
+        format: media::Format,
+    ) -> Result<Option<usize>> {
         let mut pic = PendingPicture {
             version,
+            format,
             body: None,
         };
         let ok =
@@ -268,13 +327,14 @@ use crate::body::{Part, Source};
 // 此结构创建时不读取 WIC 像素，也不获取 HGLOBAL。手机请求后才有临时正文。
 struct PendingPicture {
     version: u32,
+    format: media::Format,
     body: Option<Bytes>,
 }
 impl Source for PendingPicture {
     fn parts(&self) -> Vec<Part> {
         vec![Part {
             index: 0,
-            uti: "public.png",
+            uti: self.format.uti(),
             size: 0,
         }]
     }
@@ -285,7 +345,7 @@ impl Source for PendingPicture {
         Some(self.body.as_ref()?.len())
     }
     async fn start(&mut self, _: Part) -> Option<()> {
-        self.body = Some(crate::bridge::picture_bytes(self.version)?);
+        self.body = Some(crate::bridge::picture_bytes(self.version, self.format)?);
         Some(())
     }
     async fn read(&mut self, _: Part, at: usize, buf: &mut [u8]) -> Option<()> {

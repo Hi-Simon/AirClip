@@ -2,14 +2,19 @@
 //! 仅对本次获得用户批准的版本持有临时映像回执。崩溃或断线后留给同一用户恢复。
 use crate::{Fault, Result, binding::Scope, bundle, vault};
 use std::{
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     io::{Read, Write},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 use windows_sys::{
     Win32::{
         Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE},
+        Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+            MoveFileExW,
+        },
         System::Threading::CreateMutexW,
     },
     core::w,
@@ -19,6 +24,7 @@ use zeroize::Zeroizing;
 const LEGACY: &[u8; 8] = b"NCLAN01\0";
 const MAGIC: &[u8; 8] = b"NCLAN02\0";
 const PERSONAL: &[u8; 8] = b"NCLAN03\0";
+const DESKTOP: &[u8; 8] = b"NCLAN04\0";
 const PENDING: &str = "wireless-ddi.pending";
 const BAD: Fault = Fault::RecoveryPending;
 const FOUR_HOURS: u64 = 14_400;
@@ -58,6 +64,11 @@ fn now() -> Result<u64> {
         .as_secs())
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
+struct Approval {
+    owner: [u8; 32],
+    confirmed: bool,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Receipt {
     pub interface: u32,
     pub binding: [u8; 32],
@@ -65,10 +76,16 @@ pub struct Receipt {
     peer: Option<[u8; 32]>,
     // 只持久化本次已签名 Personalized 映像的票据摘要，旧版 Cryptex 回执字节不变。
     pub personal: Option<[u8; 32]>,
+    desktop: Option<Approval>,
 }
 impl Receipt {
     fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut result = Zeroizing::new(Vec::with_capacity(84 + bundle::VERSION.len()));
+        if let Some(proof) = self.desktop {
+            result.extend_from_slice(DESKTOP);
+            result.extend_from_slice(&proof.owner);
+            result.push(u8::from(proof.confirmed));
+        }
         result.extend_from_slice(if self.personal.is_some() {
             PERSONAL
         } else if self.peer.is_some() {
@@ -91,8 +108,24 @@ impl Receipt {
         result
     }
     fn decode(blob: &[u8], clock: u64) -> Result<Self> {
+        let (desktop, blob) = if blob.starts_with(DESKTOP) {
+            let owner = blob.get(8..40).ok_or(BAD)?.try_into().map_err(|_| BAD)?;
+            let confirmed = *blob.get(40).ok_or(BAD)?;
+            if confirmed > 1 || owner == [0u8; 32] {
+                return Err(BAD);
+            }
+            (
+                Some(Approval {
+                    owner,
+                    confirmed: confirmed == 1,
+                }),
+                &blob[41..],
+            )
+        } else {
+            (None, blob)
+        };
         let (end, peer) = match blob.get(..8) {
-            Some(header) if header == LEGACY => (52, None),
+            Some(header) if header == LEGACY && desktop.is_none() => (52, None),
             Some(header) if header == MAGIC || header == PERSONAL => (
                 84,
                 Some(blob.get(52..84).ok_or(BAD)?.try_into().map_err(|_| BAD)?),
@@ -119,6 +152,7 @@ impl Receipt {
             None
         };
         let row = Self {
+            desktop,
             peer,
             personal,
             interface: u32::from_le_bytes(blob[8..12].try_into().map_err(|_| BAD)?),
@@ -158,6 +192,46 @@ impl Receipt {
         }
         self.rights(scope.digest, scope.recovery_peer, now()?)
     }
+    // 只有独立版信任门已验证本次接口后才可调用。跨网恢复仍须另行通过手机身份和已安装映像检查。
+    fn trusted_rights(&self, owner: [u8; 32], live: Option<Self>, clock: u64) -> Result<bool> {
+        let proof = self.desktop.ok_or(BAD)?;
+        let elapsed = clock.checked_sub(self.started).ok_or(BAD)?;
+        if proof.owner != owner || owner == [0; 32] || live.is_some_and(|v| v != *self) {
+            return Err(BAD);
+        }
+        Ok(proof.confirmed && (live.is_some() || elapsed <= FOUR_HOURS))
+    }
+    pub(crate) fn release_rights(
+        &self,
+        scope: Scope,
+        live: Option<Self>,
+        desktop: bool,
+    ) -> Result<bool> {
+        if live.is_some_and(|v| v != *self) {
+            return Err(BAD);
+        }
+        if let Some(proof) = self.desktop {
+            if !desktop {
+                return Err(BAD);
+            }
+            let allowed = self.trusted_rights(scope.image_owner, live, now()?)?;
+            if proof.confirmed || self.binding != scope.digest {
+                return Ok(allowed);
+            }
+        }
+        Ok(self.may_remove(scope)? || self.owned_by(live, scope.digest))
+    }
+    #[allow(dead_code)]
+    pub(crate) fn reusable(&self, scope: Scope, desktop: bool) -> bool {
+        if self.desktop.is_some() {
+            desktop
+                && self.desktop.is_some_and(|p| {
+                    p.confirmed && p.owner == scope.image_owner && p.owner != [0; 32]
+                })
+        } else {
+            self.owned_by(Some(*self), scope.digest)
+        }
+    }
     pub fn vacant() -> Result<()> {
         match path()?.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -169,39 +243,97 @@ impl Receipt {
         Self::reserve_image(scope, None)
     }
     pub fn reserve_image(scope: Scope, personal: Option<[u8; 32]>) -> Result<Self> {
-        if personal == Some([0; 32]) {
+        Self::reserve_for(scope, personal, false)
+    }
+    pub(crate) fn reserve_for(
+        scope: Scope,
+        personal: Option<[u8; 32]>,
+        desktop: bool,
+    ) -> Result<Self> {
+        if personal == Some([0; 32]) || (desktop && scope.image_owner == [0; 32]) {
             return Err(BAD);
         }
         let value = Self {
+            desktop: desktop.then_some(Approval {
+                owner: scope.image_owner,
+                confirmed: false,
+            }),
             personal,
             interface: scope.lan.index,
             binding: scope.digest,
             peer: Some(scope.recovery_peer),
             started: now()?,
         };
-        let cipher = vault::dpapi(&value.encode(), true).map_err(|_| BAD)?;
+        value.persist(None)?;
+        Ok(value)
+    }
+    #[allow(dead_code)]
+    pub(crate) fn confirm(self) -> Result<Self> {
+        let Some(approval) = self.desktop else {
+            return Ok(self);
+        };
+        if approval.confirmed {
+            return Err(BAD);
+        }
+        let confirmed = Self {
+            desktop: Some(Approval {
+                confirmed: true,
+                ..approval
+            }),
+            ..self
+        };
+        confirmed.persist(Some(self))?;
+        Ok(confirmed)
+    }
+    fn persist(&self, before: Option<Self>) -> Result<()> {
+        // 写入完成后在同目录提交。第一次提交绝不覆盖现存回执，升级必须仍是原预留记录。
+        let cipher = vault::dpapi(&self.encode(), true).map_err(|_| BAD)?;
+        let dest = path()?;
+        let tmp = dest.with_file_name(format!(
+            "wireless-ddi-{}-{}.tmp",
+            std::process::id(),
+            self.started
+        ));
         let mut file = OpenOptions::new()
             .create_new(true)
             .write(true)
-            .open(path()?)
+            .open(&tmp)
             .map_err(|_| BAD)?;
-        file.write_all(&cipher)
-            .and_then(|_| file.sync_all())
-            .map_err(|_| BAD)?;
+        let written = file.write_all(&cipher).and_then(|_| file.sync_all());
         drop(file);
-        value.validate()?;
-        Ok(value)
+        let step = (|| {
+            written.map_err(|_| BAD)?;
+            let mut flags = MOVEFILE_WRITE_THROUGH;
+            if let Some(prev) = before {
+                prev.validate()?;
+                flags |= MOVEFILE_REPLACE_EXISTING;
+            }
+            let wide =
+                |p: &std::path::Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+            // SAFETY: 两个 NUL 结尾的路径在同一次同步调用中有效。
+            if unsafe { MoveFileExW(wide(&tmp).as_ptr(), wide(&dest).as_ptr(), flags) } == 0 {
+                return Err(BAD);
+            }
+            self.validate()
+        })();
+        if step.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        step
     }
     pub fn read() -> Result<Self> {
         let path = path()?;
-        let attr = path.symlink_metadata().map_err(|_| BAD)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|_| BAD)?;
+        let attr = file.metadata().map_err(|_| BAD)?;
         if !attr.is_file() || !(1..=4096).contains(&attr.len()) {
             return Err(BAD);
         }
         let mut data = Zeroizing::new(Vec::with_capacity(attr.len() as usize));
-        File::open(&path)
-            .and_then(|f| f.take(4097).read_to_end(&mut data))
-            .map_err(|_| BAD)?;
+        file.take(4097).read_to_end(&mut data).map_err(|_| BAD)?;
         if data.len() as u64 != attr.len() {
             return Err(BAD);
         }
@@ -224,6 +356,7 @@ mod tests {
     #[test]
     fn only_accept_complete_current_scoped_image_receipts() {
         let receipt = Receipt {
+            desktop: None,
             interface: 14,
             personal: None,
             binding: [8; 32],
@@ -272,6 +405,7 @@ mod tests {
     #[test]
     fn scope_and_time_never_expand_removal_rights() {
         let current = Receipt {
+            desktop: None,
             interface: 3,
             personal: None,
             started: 500,
@@ -295,6 +429,49 @@ mod tests {
         assert!(Receipt::decode(&previous.encode(), 501) == Ok(previous));
         assert_eq!(previous.rights([7; 32], [6; 32], 501), Ok(true));
         assert!(previous.rights([4; 32], [6; 32], 501).is_err());
+    }
+    #[test]
+    fn roaming_requires_confirmed_same_pair_and_unchanged_record() {
+        let owner = [2; 32];
+        let mut r = Receipt {
+            desktop: Some(Approval {
+                owner,
+                confirmed: false,
+            }),
+            binding: [1; 32],
+            peer: Some([3; 32]),
+            interface: 1,
+            personal: None,
+            started: 100,
+        };
+        for personal in [None, Some([7; 32])] {
+            r.personal = personal;
+            for confirmed in [false, true] {
+                r.desktop = Some(Approval { owner, confirmed });
+                let bytes = r.encode();
+                assert!(Receipt::decode(&bytes, 101) == Ok(r));
+                for k in 0..bytes.len() {
+                    assert!(Receipt::decode(&bytes[..k], 101).is_err());
+                }
+                let mut bad = bytes.clone();
+                bad[40] = 2;
+                assert!(Receipt::decode(&bad, 101).is_err());
+                bad[40] = 1;
+                bad[8..40].fill(0);
+                assert!(Receipt::decode(&bad, 101).is_err());
+                assert_eq!(r.trusted_rights(owner, None, 101), Ok(confirmed));
+                assert!(r.trusted_rights([4; 32], Some(r), 101).is_err());
+                assert!(
+                    r.trusted_rights(owner, Some(Receipt { started: 99, ..r }), 101)
+                        .is_err()
+                );
+                assert_eq!(r.trusted_rights(owner, None, 101 + FOUR_HOURS), Ok(false));
+                assert_eq!(
+                    r.trusted_rights(owner, Some(r), 101 + FOUR_HOURS),
+                    Ok(confirmed)
+                );
+            }
+        }
     }
     #[test]
     fn handles_are_exclusive_and_release_on_drop() {

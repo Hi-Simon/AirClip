@@ -60,7 +60,7 @@ fn emit(object: Value) -> bool {
 static DETAIL: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 pub fn explain_skip(s: &crate::rich::Skipped) {
     let Some(name) = s.system_type.as_ref().filter(|_| local().is_none()) else {
-        return status(s.reason, "neutral", "pause");
+        return item_status(s.reason, "neutral", "pause");
     };
     if !gate::current() {
         return;
@@ -81,7 +81,7 @@ pub(crate) fn test_note_status(desktop: bool) -> bool {
     *last
         == Some((
             "备忘录附有未支持的格式 · 未读取文字".to_owned(),
-            "neutral",
+            if desktop { "item" } else { "neutral" },
             action,
         ))
         && DETAIL.lock().unwrap().is_none() == desktop
@@ -106,6 +106,37 @@ fn show_format() {
         "text":label,"actions":[{"id":"pause","label":"暂停"}]});
     *last = None;
     emit(msg);
+}
+/// 单项粘贴结果与传输会话分开。保留插件既有提示类型。
+pub(crate) fn item_status(text: &str, tone: &'static str, action: &'static str) {
+    let level = if local().is_some() && tone != "ok" {
+        "item"
+    } else {
+        tone
+    };
+    status(text, level, action);
+}
+pub(crate) fn item_ok() {
+    if local().is_none() {
+        return;
+    }
+    // connected 也要写 LAST，先释放锁。只在需清理上一个条目提醒时刷新面板。
+    let refresh = LAST
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|(_, tone, _)| *tone == "item");
+    if refresh {
+        connected();
+    }
+}
+pub(crate) fn phone_locked() {
+    let tone = if local().is_some() {
+        "locked"
+    } else {
+        "neutral"
+    };
+    status("等待 iPhone 解锁或重新连接", tone, "pause");
 }
 pub fn status(text: &str, tone: &'static str, action: &'static str) {
     if gate::plan().exit {

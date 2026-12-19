@@ -43,3 +43,12 @@
 *.local.*
 *.user
 .env*
+*.nku
+*.p8
+*.pkcs8
+*.snk
+*.jks
+*.inputs.json
+**/ReleaseSigning/
+**/.nekoclip-update/
+**/third-party/

@@ -144,8 +144,12 @@ pub(crate) trait Phone {
     async fn fetch(&mut self, _offer: Offer) -> Result<Option<Bytes>> {
         Ok(None)
     }
-    async fn provide_picture(&mut self, version: u32) -> Result<Option<usize>> {
-        let Some(png) = bridge::picture_bytes(version) else {
+    async fn provide_picture(
+        &mut self,
+        version: u32,
+        format: crate::media::Format,
+    ) -> Result<Option<usize>> {
+        let Some(png) = bridge::picture_bytes(version, format) else {
             return Ok(None);
         };
         self.put_png(&png).await?;
@@ -287,6 +291,13 @@ impl Sync {
         }
         Ok(t.commit(bridge::document_allowed).await)
     }
+    // 手机可能重封装文件或图片。成功取件后的紧邻版本不得覆盖电脑源剪贴板，尤其是 Ctrl+X。
+    // 只推进防回写基线，不能把一次取件等同于目标应用粘贴成功。跳号交给下一轮处理。
+    fn absorb_delivery(&mut self, before: i64, after: i64, delivered: bool, reflected: bool) {
+        if before.checked_add(1) == Some(after) && (delivered || reflected) {
+            self.revision = Some(after);
+        }
+    }
     // 每次建立连接或解锁后先记住当前代次，两个方向均不补发旧内容。
     async fn step(&mut self, phone: &mut impl Phone, send: bool) -> Result<()> {
         if !self.available(phone).await? {
@@ -323,8 +334,8 @@ impl Sync {
                 && !crate::file_link::available().await
                 && bridge::document_allowed()
             {
-                crate::ipc::status(
-                    "文字、图片已连接 · 双向文件需运行同版文件助手",
+                crate::ipc::item_status(
+                    "文字、图片已连接 · 请双击同版文件助手授权唤醒",
                     "neutral",
                     "pause",
                 );
@@ -368,18 +379,18 @@ impl Sync {
                     }
                     self.ticket = Ticket::offer(doc, seq, bridge::document_allowed).await;
                     if let Some(t) = self.ticket.as_ref().filter(|t| bridge::own_document(t)) {
-                        crate::ipc::status(
+                        crate::ipc::item_status(
                             if t.batch.notes {
-                                "已登记备忘录 PDF · 请在资源管理器粘贴，内容可能经转换"
+                                "已登记备忘录附件 · 可在资源管理器粘贴，内容可能经转换"
                             } else {
-                                "已登记文件 · 请在 2 分钟内到资源管理器粘贴"
+                                "已登记文件 · 可在资源管理器重复粘贴"
                             },
                             "ok",
                             "pause",
                         );
                     } else {
                         self.ticket = None;
-                        crate::ipc::status(
+                        crate::ipc::item_status(
                             if crate::ipc::local().is_some() {
                                 "未登记文件 · 请确认桌面已解锁，再重新复制"
                             } else {
@@ -437,19 +448,27 @@ impl Sync {
                             .await
                     else {
                         if bridge::files_unchanged() {
-                            crate::ipc::status(
-                                "未发送 · 请核对同版助手、文件格式和本地可用性",
+                            crate::ipc::item_status(
+                                if crate::ipc::local().is_some() {
+                                    "未发送 · 请检查文件类型、目录内容及是否在本机可用"
+                                } else {
+                                    "未发送 · 请核对同版助手、文件格式和本地可用性"
+                                },
                                 "warn",
                                 "pause",
                             );
                         }
                         return Ok(());
                     };
-                    if !self.available(phone).await?
-                        || phone.read(None).await?.revision != mark
-                        || !self.available(phone).await?
-                        || !bridge::files_unchanged()
-                    {
+                    if !self.available(phone).await? {
+                        return Ok(());
+                    }
+                    let preflight = phone.read(None).await?.revision;
+                    if preflight != mark {
+                        self.revision = Some(preflight);
+                        return signal(self.host, SKIP);
+                    }
+                    if !self.available(phone).await? || !bridge::files_unchanged() {
                         return Ok(());
                     }
                     let completed = Box::pin(phone.put_files(&mut source)).await;
@@ -463,20 +482,22 @@ impl Sync {
                         && phone
                             .files()
                             .is_some_and(|f| f.revision == after && f.matches(&expected));
-                    if reflected {
-                        self.revision = Some(after)
-                    }
+                    self.absorb_delivery(mark, after, completed, reflected);
                     if bridge::files_unchanged() {
                         if completed && reflected {
                             signal(self.host, WRITTEN)?;
-                            crate::ipc::status(
+                            crate::ipc::item_status(
                                 "iPhone 已取文件 · 请在支持附件的应用粘贴",
                                 "ok",
                                 "pause",
                             )
                         } else {
-                            crate::ipc::status(
-                                "手机未确认完整文件 · 请重新复制或使用隔空投送",
+                            crate::ipc::item_status(
+                                if completed && after == mark.saturating_add(1) {
+                                    "iPhone 已取数据 · 回读格式有变化，请粘贴核对附件"
+                                } else {
+                                    "手机未确认完整文件 · 请重新复制或使用隔空投送"
+                                },
                                 "warn",
                                 "pause",
                             )
@@ -488,7 +509,7 @@ impl Sync {
                     bridge::PictureEvent::TryText => (),
                     bridge::PictureEvent::Skip => return Ok(()),
                     bridge::PictureEvent::Send { version } => {
-                        // 只交付描述；手机主动请求后才获取、去除源元数据和编码。
+                        // 只交付描述；手机主动请求后才获取原始 GIF/HEIF 或重建像素。
                         if !self.available(phone).await? {
                             return Ok(());
                         }
@@ -500,29 +521,32 @@ impl Sync {
                         if !self.available(phone).await? || !bridge::confirm_picture(version) {
                             return Ok(());
                         }
-                        let size = Box::pin(phone.provide_picture(version)).await?;
+                        let Some(format) = bridge::picture_format(version) else {
+                            return Ok(());
+                        };
+                        let size = Box::pin(phone.provide_picture(version, format)).await?;
                         if !self.available(phone).await? {
                             return Ok(());
                         }
                         let after = phone.read(None).await?.revision;
-                        // 只在确知下一代为本次 PNG 时标记回写，避免二次下载。跳号时留给下轮检测。
+                        self.absorb_delivery(mark, after, size.is_some(), phone.offer().is_some());
                         if let Some(size) = size
                             && after == mark.saturating_add(1)
                             && phone.offer().is_some_and(|o| {
                                 o.revision == after
-                                    && o.format == crate::media::Format::Png
+                                    && o.format == format
                                     && o.size.is_none_or(|n| n == size)
                             })
                         {
                             self.revision = Some(after);
                             signal(self.host, WRITTEN)?;
-                        } else if size.is_none() && bridge::local_unchanged() {
-                            // 占位发布失败后，即使手机增加了代次，也不能把自己的空条目收回电脑。
-                            if after == mark.saturating_add(1) && phone.offer().is_some() {
-                                self.revision = Some(after)
-                            }
-                            crate::ipc::status(
-                                "图片未交付 · 请检查格式、内存和手机连接",
+                        } else if bridge::local_unchanged() {
+                            crate::ipc::item_status(
+                                if size.is_some() {
+                                    "手机已取图，格式发生变化，请粘贴核对"
+                                } else {
+                                    "图片未交付 · 请检查格式、内存和手机连接"
+                                },
                                 "warn",
                                 "pause",
                             );
@@ -619,7 +643,7 @@ impl Sync {
                 self.revision = Some(check.revision)
             }
             if bridge::local_unchanged() {
-                crate::ipc::status(
+                crate::ipc::item_status(
                     if ok {
                         "iPhone 已请求文字 · 剪贴板格式未确认，请粘贴核对"
                     } else if check.revision == expected.saturating_add(1) && check.candidate {
@@ -664,6 +688,17 @@ pub(crate) fn valid(text: &str, limit: usize) -> bool {
     !text.is_empty() && text.len() <= limit && !text.contains('\0')
 }
 
+// 手机发出解锁通知会立即唤醒。通知缺席时，只在短暂锁屏阶段加快检查，不轮询剪贴板正文。
+fn locked_delay(was_ready: bool, age: Duration) -> u64 {
+    if !was_ready {
+        return 5000;
+    }
+    match age.as_secs() {
+        0..=5 => 1000,
+        6..=20 => 2500,
+        _ => 5000,
+    }
+}
 pub(crate) async fn run(
     phone: &mut impl Phone,
     state: &Signals,
@@ -675,6 +710,7 @@ pub(crate) async fn run(
     let mut notify_wake = false;
     let mut repeats = 0u32;
     let mut recent_notice = None;
+    let mut was_ready = false;
     loop {
         if state.stopping() {
             return Ok(());
@@ -692,6 +728,7 @@ pub(crate) async fn run(
             return Ok(());
         }
         if previous != sync.revision {
+            was_ready |= sync.revision.is_some();
             last_change = tokio::time::Instant::now();
             if sync.revision.is_none() || previous.is_none() {
                 recent_notice = None;
@@ -708,6 +745,8 @@ pub(crate) async fn run(
         notify_wake = false;
         let mut delay = if sync.revision.is_some() && config.receive {
             timing::poll_delay(last_change.elapsed().as_millis() as u64, config.factor)
+        } else if sync.revision.is_none() {
+            locked_delay(was_ready, last_change.elapsed())
         } else {
             5000
         };
@@ -729,9 +768,9 @@ pub(crate) async fn run(
                     if let Some(mut ticket)=sync.ticket.take(){
                         if serve && crate::body::guarded(Box::pin(sync.provide(phone,&mut ticket))).await.ok_or(Fault::Expired)?? {
                             sync.ticket=Some(ticket);
-                            crate::ipc::status("已提供文件数据 · 双向同步中","ok","pause");
+                            crate::ipc::item_status("文件已就绪 · 可重复粘贴","ok","pause");
                         }else if serve && bridge::document_allowed(){
-                            crate::ipc::status("文件未交付 · 请核对解锁、文件格式和网络后重新复制","warn","pause");
+                            crate::ipc::item_status("文件未交付 · 请核对解锁、文件格式和网络后重新复制","warn","pause");
                         }else if bridge::document_allowed(){
                             crate::ipc::connected();
                         }
@@ -762,6 +801,30 @@ mod tests;
 #[cfg(test)]
 mod concurrency {
     use super::*;
+    #[test]
+    fn repackaged_delivery_cannot_replace_a_local_cut() {
+        for (delivered, matching, after, expected) in [
+            (true, false, 11, 11),
+            (false, true, 11, 11),
+            (true, true, 11, 11),
+            (false, false, 11, 10),
+            (true, true, 12, 10),
+            (true, true, 9, 10),
+        ] {
+            let mut sync = Sync::new(crate::run::config(), host);
+            sync.revision = Some(10);
+            sync.absorb_delivery(10, after, delivered, matching);
+            assert_eq!(sync.revision, Some(expected));
+        }
+    }
+    #[test]
+    fn fast_unlock_fallback_is_bounded() {
+        assert_eq!(locked_delay(false, Duration::ZERO), 5000);
+        assert_eq!(locked_delay(true, Duration::ZERO), 1000);
+        assert_eq!(locked_delay(true, Duration::from_secs(9)), 2500);
+        assert_eq!(locked_delay(true, Duration::from_secs(30)), 5000);
+        assert_eq!(locked_delay(true, Duration::from_secs(181)), 5000);
+    }
     thread_local! {static RESULT:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};}
     extern "C" fn host(event: u32, _: *mut u8, _: u32) -> i32 {
         if matches!(event, SKIP | WRITTEN) {

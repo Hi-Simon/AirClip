@@ -5,6 +5,7 @@ fn main() {
     println!("cargo:rerun-if-changed=helper/kinds.inc");
     println!("cargo:rerun-if-changed=helper/copied.h");
     println!("cargo:rerun-if-changed=helper/storage.h");
+    println!("cargo:rerun-if-changed=helper/folder.h");
     let mut types = String::from("pub const TYPES:&[(&str,&str)]=&[");
     for line in include_str!("helper/kinds.inc")
         .lines()
@@ -34,6 +35,8 @@ fn main() {
         "src/desktop.cpp",
         "src/embedded.cpp",
         "src/network.h",
+        "src/desktop/login.h",
+        "src/desktop/update.h",
         "src/panel.h",
         "helper/provider.h",
         "helper/transfer.h",
@@ -69,11 +72,36 @@ fn main() {
             .flag_if_supported("/utf-8")
             .warnings_into_errors(true)
             .compile("nc_offline_file");
+        println!("cargo:rerun-if-changed=examples/pdf_path.cpp");
+        cc::Build::new()
+            .cargo_metadata(false)
+            .cpp(true)
+            .file("examples/pdf_path.cpp")
+            .flag("/std:c++20")
+            .flag("/utf-8")
+            .flag("/EHsc")
+            .flag("/permissive-")
+            .warnings_into_errors(true)
+            .compile("nc_memory_pdf");
+        let sample = "examples/phone_lab/document.cpp";
+        if std::path::Path::new(sample).is_file() {
+            println!("cargo:rerun-if-changed={sample}");
+            cc::Build::new()
+                .cpp(true)
+                .file(sample)
+                .flag_if_supported("/std:c++17")
+                .flag_if_supported("/utf-8")
+                .warnings_into_errors(true)
+                .compile("nc_lab_file");
+            println!("cargo:rustc-link-lib=shlwapi");
+            println!("cargo:rustc-link-lib=comctl32");
+        }
         println!("cargo:rustc-link-lib=shell32");
     }
     for lib in ["ole32", "windowscodecs", "uuid"] {
         println!("cargo:rustc-link-lib={lib}");
     }
+    // 示例有独立的模拟会话 ABI。只链接必要的原生对象，避免把设备 ABI 引入两次。
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // Debug 下 TLS、XPC 和设备校验的内联 Future 较大，只增加虚拟栈预留。
         println!("cargo:rustc-link-arg=/STACK:16777216");

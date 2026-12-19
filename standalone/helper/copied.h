@@ -3,15 +3,17 @@
 #include <shellapi.h>
 // 反向文件提供器。只接受管道传入的剪贴板序号，不接受路径、句柄、文件名或偏移量。
 namespace nc {
+struct Folder;
 struct Selection{
+    std::shared_ptr<Folder> folder;
     std::wstring path;
     File meta{};
     BY_HANDLE_FILE_INFORMATION info{};
     bool used{};
     ~Selection(){if(!path.empty())SecureZeroMemory(path.data(),path.size()*sizeof(wchar_t));}
 };
-bool supportedPath(const std::wstring& path, DWORD& kind){
-    if(path.size()<5||path[1]!=L':'||path[2]!=L'\\'||
+bool safePath(const std::wstring& path){
+    if(path.size()<4||path[1]!=L':'||path[2]!=L'\\'||
        !((path[0]>=L'a'&&path[0]<=L'z')||(path[0]>=L'A'&&path[0]<=L'Z'))||
        path.find_first_of(L":/*?\"<>|",2)!=std::wstring::npos)return false;
     size_t start=3;
@@ -22,7 +24,12 @@ bool supportedPath(const std::wstring& path, DWORD& kind){
         if(end==path.size())break;
         start=end+1;
     }
-    if(start>=path.size())return false;
+    return start<path.size() && path.size()<=32767 &&
+        std::none_of(path.begin(),path.end(),[](wchar_t c){return c<32;});
+}
+bool supportedPath(const std::wstring& path, DWORD& kind){
+    if(!safePath(path))return false;
+    auto start=path.rfind(L'\\')+1;
     auto dot=path.rfind(L'.');
     if(dot==std::wstring::npos||dot<start||dot+1==path.size())return false;
     auto ext=path.c_str()+dot+1;
@@ -32,7 +39,8 @@ bool supportedPath(const std::wstring& path, DWORD& kind){
     }
     return false;
 }
-bool localPath(const std::wstring& path){
+bool localPath(const std::wstring& path,bool* directory=nullptr){
+    if(!safePath(path))return false;
     wchar_t root[]={path[0],L':',L'\\',0};
     if(GetDriveTypeW(root)!=DRIVE_FIXED)return false;
     // 先检查各级目录，避免跟随联接、符号链接、网络共享和云端占位项。
@@ -42,10 +50,25 @@ bool localPath(const std::wstring& path){
         if(attr==INVALID_FILE_ATTRIBUTES ||
             (attr&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE|FILE_ATTRIBUTE_SYSTEM|
                    FILE_ATTRIBUTE_DEVICE|FILE_ATTRIBUTE_RECALL_ON_OPEN|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)))return false;
-        if(end==std::wstring::npos)return !(attr&FILE_ATTRIBUTE_DIRECTORY);
+        if(end==std::wstring::npos){
+            if(!directory)return !(attr&FILE_ATTRIBUTE_DIRECTORY);
+            *directory=(attr&FILE_ATTRIBUTE_DIRECTORY)!=0;
+            return true;
+        }
         if(!(attr&FILE_ATTRIBUTE_DIRECTORY))return false;
         start=end+1;
     }
+}
+bool exactPath(HANDLE h,const std::wstring& path){
+    auto actual=std::wstring(path.size()+5,L'\0');
+    auto n=GetFinalPathNameByHandleW(h,actual.data(),static_cast<DWORD>(actual.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+    return n==path.size()+4&&actual.starts_with(L"\\\\?\\")&&!_wcsicmp(actual.c_str()+4,path.c_str());
+}
+bool sameInfo(const BY_HANDLE_FILE_INFORMATION& old,const BY_HANDLE_FILE_INFORMATION& info){
+    return old.dwVolumeSerialNumber==info.dwVolumeSerialNumber && old.nFileIndexLow==info.nFileIndexLow &&
+        old.nFileIndexHigh==info.nFileIndexHigh && old.nFileSizeLow==info.nFileSizeLow &&
+        old.nFileSizeHigh==info.nFileSizeHigh && old.dwFileAttributes==info.dwFileAttributes &&
+        CompareFileTime(&old.ftLastWriteTime,&info.ftLastWriteTime)==0;
 }
 bool matchFile(Selection& entry,Handle& file,bool contents){
     if(!localPath(entry.path))return false;
@@ -57,19 +80,13 @@ bool matchFile(Selection& entry,Handle& file,bool contents){
        (info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_OFFLINE|
         FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_DEVICE|FILE_ATTRIBUTE_RECALL_ON_OPEN|FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)))return false;
     // 防止路径检查后被替换、换盘、短路径别名指向另一个文件。
-    auto actual=std::wstring(entry.path.size()+5,L'\0');
-    auto n=GetFinalPathNameByHandleW(file.h,actual.data(),static_cast<DWORD>(actual.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
-    if(n!=entry.path.size()+4||!actual.starts_with(L"\\\\?\\")||_wcsicmp(actual.c_str()+4,entry.path.c_str()))return false;
-    if(contents){
-        const auto& old=entry.info;
-        return old.dwVolumeSerialNumber==info.dwVolumeSerialNumber && old.nFileIndexLow==info.nFileIndexLow &&
-        old.nFileIndexHigh==info.nFileIndexHigh && old.nFileSizeLow==info.nFileSizeLow &&
-        CompareFileTime(&old.ftLastWriteTime,&info.ftLastWriteTime)==0;
-    }
+    if(!exactPath(file.h,entry.path))return false;
+    if(contents)return sameInfo(entry.info,info);
     entry.info=info;
     entry.meta.size=info.nFileSizeLow;
     return entry.meta.valid();
 }
+#include "folder.h"
 bool explorerOwner(){
     DWORD pid=0;
     auto owner=GetClipboardOwner();
@@ -80,6 +97,10 @@ bool explorerOwner(){
     if(!p||!QueryFullProcessImageNameW(p.h,0,path,&n))return false;
     const auto count=GetWindowsDirectoryW(root,MAX_PATH);
     return count && count<MAX_PATH && !_wcsicmp(path,(std::wstring(root)+L"\\explorer.exe").c_str());
+}
+// 从不通知 Explorer 已完成 MOVE，也从不改动本机 Preferred DropEffect。
+bool remoteCopy(DWORD effect){
+    return effect==DROPEFFECT_COPY||effect==DROPEFFECT_MOVE||effect==(DROPEFFECT_COPY|DROPEFFECT_LINK);
 }
 bool allowFiles(){
     // 资源管理器可同时提供虚拟文件描述。只解析由 explorer.exe 发布的真实 CF_HDROP。
@@ -99,7 +120,7 @@ bool allowFiles(){
         auto p=static_cast<const BYTE*>(GlobalLock(block));
         if(!p)return false;
         DWORD v=load32(p);GlobalUnlock(block);
-        if(i==2?(!(v&DROPEFFECT_COPY)||(v&DROPEFFECT_MOVE)):v!=1)return false;
+        if(i==2?!remoteCopy(v):v!=1)return false;
     }
     return true;
 }
@@ -114,7 +135,8 @@ bool collectItems(std::vector<Selection>& entries,HDROP h){
         auto& item=entries[i];item.path.resize(len+1);
         if(DragQueryFileW(h,i,item.path.data(),len+1)!=len)return false;
         item.path.resize(len);
-        if(!supportedPath(item.path,item.meta.kind))return false;
+        if(!safePath(item.path))return false;
+        supportedPath(item.path,item.meta.kind); // 无扩展名的文件夹在释放剪贴板锁后确认
     }
     return true;
 }
@@ -128,17 +150,22 @@ bool selected(std::vector<Selection>& entries,DWORD seq){
 template<class Current>
 bool sendFile(Channel& c,Selection& entry,Current current){
     Handle file;
-    if(entry.used||!matchFile(entry,file,true))return false;
+    if(entry.used||(!entry.folder&&!matchFile(entry,file,true)))return false;
     entry.used=true;
-    Scratch work;
+    Scratch work(!entry.folder);
     auto buf=work.data.get();
-    if(!buf)return false;
+    if(!entry.folder&&!buf)return false;
     auto live=[&]{return c.active() && current() && unlocked();};
     Digest sha;Hash digest{};
     Inspect check(entry.meta.kind);
     BYTE start='D';
     if(!live()||!c.transfer(true,&start,1,GetTickCount64()+readMs))return false;
-    for(DWORD left=entry.meta.size;left;){
+    if(entry.folder){
+        auto push=[&](BYTE* p,DWORD n){
+            return check.update(p,n)&&sha.update(p,n)&&c.transfer(true,p,n,GetTickCount64()+readMs);
+        };
+        if(!streamFolder(*entry.folder,live,push))return false;
+    }else for(DWORD left=entry.meta.size;left;){
         DWORD n=0;
         auto take=std::min(left,blockSize);
         if(!live()||!ReadFile(file.h,buf,take,&n,nullptr)||n!=take||
@@ -155,9 +182,10 @@ bool sendFile(Channel& c,Selection& entry,Current current){
 template<class Current>
 void sendSelection(Channel& c,std::vector<Selection>& entries,Current current){
     if(entries.empty()||entries.size()>maxItems)return;
+    DWORD budget=maxItems;
+    auto active=[&]{return c.active()&&current()&&unlocked();};
     for(auto& item:entries){
-        Handle metadata;
-        if(!c.active()||!current()||!matchFile(item,metadata,false))return;
+        if(!active()||!prepareItem(item,budget,active))return;
     }
     BYTE start[5]{'S'};
     DWORD count=static_cast<DWORD>(entries.size());memcpy(start+1,&count,4);

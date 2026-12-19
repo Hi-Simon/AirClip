@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! 只持久化用户确认的网络指纹和两个选项。未启用时不创建任何目录。
+//! 只有明确同意的 Windows 网络配置才入库。名称仅用于菜单，永远不据其授权。
+//! 同一个 Windows 用户的 DPAPI 保护设置；登录项由 Windows 自己保存。
 use crate::{Check, vault};
 use std::{
     ffi::OsString,
@@ -17,53 +18,154 @@ use windows_sys::Win32::{
     UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
 };
 
-const DOMAIN: &[u8] = b"NekoClip/Desktop/Preferences/1";
-pub(super) const FILE: &str = "settings-v2.dpapi";
+const DOMAIN: &[u8] = b"NekoClip/Desktop/Preferences/3";
+const PRIOR_DOMAIN: &[u8] = b"NekoClip/Desktop/Preferences/1";
+pub(super) const FILE: &str = "settings-v3.dpapi";
+const PRIOR_FILE: &str = "settings-v2.dpapi";
 const OLD_FILE: &str = "settings.dpapi";
 const FAIL: &str = "无法读取独立版设置，已停止同步。请核对当前 Windows 用户与数据目录";
 const WRITE: &str = "保存设置失败。本次同步已停止，重开前请检查独立版数据目录";
-const MAX: u64 = 2048;
+const MAX: u64 = 8192;
+pub(super) const MAX_NETWORKS: usize = 32;
+pub(super) type Key = [u8; 32];
 
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct Trusted {
+    pub key: Key,
+    pub label: String,
+}
+#[derive(Default, Clone, PartialEq, Eq, Debug)]
 pub(super) struct Settings {
     pub enabled: bool,
     pub files: bool,
-    pub trusted: [u8; 32],
+    pub paused: bool,
+    pub networks: Vec<Trusted>,
+}
+fn label_ok(text: &str) -> bool {
+    text.encode_utf16().count() <= 48 && !text.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}')
+    })
 }
 impl Settings {
-    fn bytes(self) -> [u8; 38] {
-        let mut b = [0u8; 38];
-        b[..4].copy_from_slice(b"NCD2");
-        b[4] = self.enabled as u8;
-        b[5] = self.files as u8;
-        b[6..].copy_from_slice(&self.trusted);
-        b
+    pub fn allows(&self, hash: &Key) -> bool {
+        *hash != [0; 32] && self.networks.iter().any(|n| n.key == *hash)
     }
-    fn parse(b: &[u8]) -> Check<Self> {
-        if b.len() != 38 || !matches!(&b[..4], b"NCD1" | b"NCD2") || b[4] > 1 || b[5] > 1 {
+    pub fn trust(&mut self, key: Key, name: &str) -> Check<()> {
+        if key == [0; 32] {
+            return Err("无法核对当前网络");
+        }
+        let name = if label_ok(name) { name.trim() } else { "" };
+        if let Some(item) = self.networks.iter_mut().find(|x| x.key == key) {
+            // 来自旧版的记录可能没有显示名。只有本次显式确认才保存。
+            if !name.is_empty() {
+                item.label = name.to_owned();
+            }
+            return Ok(());
+        }
+        if self.networks.len() >= MAX_NETWORKS {
+            return Err("可信网络列表已满，请先移除不再使用的网络");
+        }
+        self.networks.push(Trusted {
+            key,
+            label: name.to_owned(),
+        });
+        Ok(())
+    }
+    fn bytes(&self) -> Check<Vec<u8>> {
+        if self.networks.len() > MAX_NETWORKS
+            || (self.enabled && self.networks.is_empty())
+            || (self.paused && !self.enabled)
+        {
             return Err(FAIL);
         }
-        let mut value = Self {
-            // 升级保留网络指纹和旧配对，不把旧版的单向 PDF 许可扩成自动发送文件。
-            enabled: &b[..4] == b"NCD2" && b[4] == 1,
-            files: &b[..4] == b"NCD2" && b[5] == 1,
-            trusted: [0; 32],
+        let mut out = Vec::with_capacity(8 + self.networks.len() * 56);
+        out.extend_from_slice(b"NCD3");
+        out.extend([
+            self.enabled as u8,
+            self.files as u8,
+            self.paused as u8,
+            self.networks.len() as u8,
+        ]);
+        for (index, n) in self.networks.iter().enumerate() {
+            if n.key == [0; 32]
+                || self.networks[..index].iter().any(|x| x.key == n.key)
+                || !label_ok(&n.label)
+            {
+                return Err(FAIL);
+            }
+            out.extend(n.key);
+            out.push(u8::try_from(n.label.len()).map_err(|_| FAIL)?);
+            out.extend(n.label.as_bytes());
+        }
+        Ok(out)
+    }
+    fn parse(bytes: &[u8]) -> Check<Self> {
+        if bytes.len() < 8
+            || !bytes.starts_with(b"NCD3")
+            || bytes[4..7].iter().any(|v| *v > 1)
+            || bytes[7] as usize > MAX_NETWORKS
+        {
+            return Err(FAIL);
+        }
+        let mut active = Self {
+            enabled: bytes[4] != 0,
+            files: bytes[5] != 0,
+            paused: bytes[6] != 0,
+            networks: Vec::new(),
         };
-        value.trusted.copy_from_slice(&b[6..]);
-        if value.enabled && value.trusted == [0; 32] {
+        if active.enabled && bytes[7] == 0 || active.paused && !active.enabled {
             return Err(FAIL);
         }
-        Ok(value)
+        let mut rows = &bytes[8..];
+        for _ in 0..bytes[7] {
+            let key: Key = rows.get(..32).ok_or(FAIL)?.try_into().map_err(|_| FAIL)?;
+            let len = *rows.get(32).ok_or(FAIL)? as usize;
+            let name =
+                std::str::from_utf8(rows.get(33..33 + len).ok_or(FAIL)?).map_err(|_| FAIL)?;
+            if key == [0; 32] || active.allows(&key) || !label_ok(name) {
+                return Err(FAIL);
+            }
+            active.networks.push(Trusted {
+                key,
+                label: name.to_owned(),
+            });
+            rows = &rows[33 + len..];
+        }
+        if !rows.is_empty() {
+            return Err(FAIL);
+        }
+        Ok(active)
+    }
+    fn legacy(bytes: &[u8], previous: bool) -> Check<Self> {
+        if bytes.len() != 38
+            || !matches!(&bytes[..4], b"NCD1" | b"NCD2")
+            || bytes[4] > 1
+            || bytes[5] > 1
+        {
+            return Err(FAIL);
+        }
+        let allow = previous && bytes.starts_with(b"NCD2");
+        let mut out = Self {
+            enabled: allow && bytes[4] != 0,
+            files: allow && bytes[5] != 0,
+            ..Self::default()
+        };
+        let key: Key = bytes[6..].try_into().map_err(|_| FAIL)?;
+        if key != [0; 32] {
+            out.trust(key, "")?;
+        } else if out.enabled {
+            return Err(FAIL);
+        }
+        Ok(out)
     }
     pub fn load(dir: &Path) -> Check<Self> {
-        if let Some(settings) = Self::load_one(dir, FILE)? {
-            return Ok(settings);
+        if let Some(val) = Self::load_one(dir, FILE)? {
+            return Ok(val);
         }
-        // 即使旧文件内容异常，也不能从 0.8 的文件名继承自动发送权限。
-        let mut settings = Self::load_one(dir, OLD_FILE)?.unwrap_or_default();
-        settings.enabled = false;
-        settings.files = false;
-        Ok(settings)
+        if let Some(val) = Self::load_one(dir, PRIOR_FILE)? {
+            return Ok(val);
+        }
+        Ok(Self::load_one(dir, OLD_FILE)?.unwrap_or_default())
     }
     fn load_one(dir: &Path, name: &str) -> Check<Option<Self>> {
         let file = dir.join(name);
@@ -83,11 +185,17 @@ impl Settings {
         let mut encrypted = [0; MAX as usize];
         let bytes = &mut encrypted[..m.len() as usize];
         src.read_exact(bytes).map_err(|_| FAIL)?;
-        let data = vault::protect(bytes, false, DOMAIN).map_err(|_| FAIL)?;
-        Self::parse(&data).map(Some)
+        let new = name == FILE;
+        let data = vault::protect(bytes, false, if new { DOMAIN } else { PRIOR_DOMAIN })
+            .map_err(|_| FAIL)?;
+        if new {
+            Self::parse(&data).map(Some)
+        } else {
+            Self::legacy(&data, name == PRIOR_FILE).map(Some)
+        }
     }
-    pub fn save(self, dir: &Path) -> Check<()> {
-        let cipher = vault::protect(&self.bytes(), true, DOMAIN).map_err(|_| WRITE)?;
+    pub fn save(&self, dir: &Path) -> Check<()> {
+        let cipher = vault::protect(&self.bytes()?, true, DOMAIN).map_err(|_| WRITE)?;
         if cipher.len() > MAX as usize {
             return Err(WRITE);
         }
@@ -107,7 +215,7 @@ impl Settings {
             let _ = fs::remove_file(tmp);
             return Err(WRITE);
         }
-        if Self::load(dir)? != self {
+        if Self::load(dir)? != *self {
             return Err(WRITE);
         }
         Ok(())
@@ -116,7 +224,7 @@ impl Settings {
 fn plain(m: &fs::Metadata) -> bool {
     m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
-fn validate(path: &Path, create: bool) -> Check<()> {
+pub(super) fn validate(path: &Path, create: bool) -> Check<()> {
     // 逐层检查自己的子目录。父级为系统返回的当前用户已知文件夹。
     for p in path
         .ancestors()
@@ -172,26 +280,54 @@ mod tests {
     use super::*;
     #[test]
     fn preferences_are_strict_and_separate_from_pairing() {
-        let active = Settings {
-            enabled: true,
-            files: true,
-            trusted: [49; 32],
-        };
-        let mut b = active.bytes();
-        assert_eq!(Settings::parse(&b), Ok(active));
-        let mut old = b;
-        old[3] = b'1';
-        let migrated = Settings::parse(&old).unwrap();
-        assert!(!migrated.enabled && !migrated.files && migrated.trusted == active.trusted);
-        assert!(Settings::parse(&b[..37]).is_err());
-        b[5] = 2;
-        assert!(Settings::parse(&b).is_err());
-        b[5] = 1;
-        b[6..].fill(0);
-        assert!(Settings::parse(&b).is_err());
-        let enc = vault::protect(&active.bytes(), true, DOMAIN).unwrap();
-        assert!(vault::protect(&enc, false, b"NekoClip/Desktop/Pair/1").is_err());
-        assert!(vault::protect(&enc, false, crate::PAIR_STORE.0).is_err());
+        let mut p = Settings::default();
+        p.trust([47; 32], "家庭 Wi-Fi 🌞").unwrap();
+        p.trust([49; 32], "家庭 Wi-Fi 🌞").unwrap();
+        p.trust([49; 32], "工作室").unwrap();
+        assert_eq!(p.networks.len(), 2);
+        p.enabled = true;
+        p.files = true;
+        p.paused = true;
+        let b = p.bytes().unwrap();
+        assert_eq!(Settings::parse(&b), Ok(p));
+        for n in 0..b.len() {
+            assert!(Settings::parse(&b[..n]).is_err());
+        }
+        let mut bad = b.clone();
+        bad.push(0);
+        assert!(Settings::parse(&bad).is_err());
+        for i in [4, 5, 6, 7, 40, 41] {
+            let mut bad = b.clone();
+            bad[i] = 255;
+            assert!(Settings::parse(&bad).is_err());
+        }
+        let mut bad = b.clone();
+        let j = 41 + bad[40] as usize;
+        bad[j..j + 32].fill(47);
+        assert!(Settings::parse(&bad).is_err());
+        bad[8..40].fill(0);
+        assert!(Settings::parse(&bad).is_err());
+        let enc = vault::protect(&b, true, DOMAIN).unwrap();
+        for domain in [
+            PRIOR_DOMAIN,
+            b"NekoClip/Desktop/Pair/1",
+            crate::PAIR_STORE.0,
+        ] {
+            assert!(vault::protect(&enc, false, domain).is_err());
+        }
+    }
+    #[test]
+    fn no_evicting_or_authorizing_by_name() {
+        let mut p = Settings::default();
+        for i in 1..=MAX_NETWORKS as u8 {
+            p.trust([i; 32], &"测".repeat(48)).unwrap();
+        }
+        assert!(p.trust([44; 32], "同名网络").is_err());
+        assert!(p.allows(&[1; 32]) && !p.allows(&[44; 32]));
+        assert!(p.trust([0; 32], "").is_err());
+        p.trust([1; 32], "\u{202e}伪装").unwrap();
+        assert!(!p.networks[0].label.contains('\u{202e}'));
+        assert_eq!(Settings::parse(&p.bytes().unwrap()), Ok(p));
     }
     #[test]
     fn save_disable_and_reject_corruption() {
@@ -204,33 +340,31 @@ mod tests {
         let path = dir.join("Desktop/v1");
         assert_eq!(Settings::load(&path), Ok(Settings::default()));
         assert!(!path.exists());
-        let mut prefs = Settings {
-            enabled: true,
-            files: false,
-            trusted: [31; 32],
-        };
         validate(&path, true).unwrap();
-        let old = path.join(OLD_FILE);
-        let mut original = prefs.bytes();
-        original[..4].copy_from_slice(b"NCD1");
-        original[5] = 1;
-        let protected = vault::protect(&original, true, DOMAIN).unwrap();
-        fs::write(&old, &protected).unwrap();
-        let safe = Settings::load(&path).unwrap();
-        assert_eq!(safe.trusted, prefs.trusted);
-        assert!(!safe.enabled && !safe.files);
+        let mut prior = [31u8; 38];
+        prior[..6].copy_from_slice(b"NCD1\x01\x01");
+        let legacy = path.join(OLD_FILE);
+        fs::write(&legacy, vault::protect(&prior, true, PRIOR_DOMAIN).unwrap()).unwrap();
+        let old = Settings::load(&path).unwrap();
+        assert!(old.allows(&[31; 32]) && !old.enabled && !old.files);
+        prior[3] = b'2';
+        let prev = path.join(PRIOR_FILE);
+        fs::write(&prev, vault::protect(&prior, true, PRIOR_DOMAIN).unwrap()).unwrap();
+        let mut prefs = Settings::load(&path).unwrap();
+        assert!(prefs.enabled && prefs.files && prefs.allows(&[31; 32]));
+        prefs.trust([21; 32], "家里").unwrap();
         prefs.save(&path).unwrap();
-        assert_eq!(fs::read(&old).unwrap(), protected.as_slice());
-        fs::remove_file(old).unwrap();
         prefs.enabled = false;
+        prefs.networks.clear();
         prefs.save(&path).unwrap();
-        assert_eq!(Settings::load(&path), Ok(prefs));
+        assert_eq!(Settings::load(&path).unwrap(), prefs);
         let file = path.join(FILE);
-        let disk = fs::read(&file).unwrap();
-        assert!(!disk.windows(32).any(|w| w == prefs.trusted));
         fs::write(&file, b"not-usable").unwrap();
+        // 损坏不能重新获得旧版授权。
         assert!(Settings::load(&path).is_err());
-        fs::remove_file(file).unwrap();
+        for p in [file, prev, legacy] {
+            fs::remove_file(p).unwrap();
+        }
         fs::remove_dir(&path).unwrap();
         fs::remove_dir(path.parent().unwrap()).unwrap();
         fs::remove_dir(dir).unwrap();

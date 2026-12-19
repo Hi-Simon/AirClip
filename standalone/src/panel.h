@@ -4,52 +4,75 @@
 #include <array>
 namespace panel {
 using namespace Gdiplus;
-constexpr int width=484,height=524;
+constexpr int width=484,height=564;
 constexpr unsigned enabled=1,fileSync=2,paused=4,online=8,trusted=16,paired=32,pending=64,error=0x8000;
-constexpr int toggle=101,files=102,suspend=103,retry=104,quit=105;
+constexpr int toggle=101,files=102,suspend=103,retry=104,quit=105,autostart=106,networks=107,upgrades=108;
 struct Item {int id,x,y,w,h;};
-constexpr std::array<Item,5> items{{
-    {toggle,390,269,54,36},{files,390,349,54,36},
-    {suspend,24,426,160,44},{retry,194,426,156,44},{quit,360,426,100,44}
+constexpr std::array<Item,8> items{{
+    {toggle,390,257,54,36},{files,390,325,54,36},
+    {suspend,24,472,160,44},{retry,194,472,156,44},{quit,360,472,100,44},
+    {autostart,390,393,54,36},{networks,322,186,120,34},{upgrades,282,20,178,38}
 }};
 struct State {
     unsigned flags{},tone{};
-    std::wstring version,network,detail;
-    bool closing{},tray{};
+    std::wstring version,network,detail,updateText;
+    unsigned updateFlags{};
+    bool autoUpdate()const{return (updateFlags&1)!=0;}
+    bool checking()const{return (updateFlags&2)!=0;}
+    bool staged()const{return (updateFlags&4)!=0;}
+    bool checkFailed()const{return (updateFlags&8)!=0;}
+    bool closing{},tray{},loginOn{},loginUnavailable{},loginConflict{},locked{},diagnostic{},monitoring{true};
+    unsigned count()const{return (flags>>16)&63;}
     bool has(unsigned bit)const {return (flags&bit)!=0;}
     bool needTrust()const {return has(online)&&!has(trusted)&&(has(enabled)||has(pending));}
     bool can(int id)const {
         if(closing)return false;
-        if(id==files)return has(enabled);
+        if(diagnostic && id!=suspend && id!=retry && id!=quit)return false;
+        if(id==networks)return count() || has(online);
+        if(id==autostart)return !loginUnavailable&&!loginConflict;
+        if(id==files)return has(enabled)&&has(paired);
         if(id==toggle)return has(enabled)||has(online);
         if(id==suspend && !has(enabled))return tray;
         return true;
     }
     const wchar_t* button(int id)const {
         switch(id){
+            case upgrades:return staged()?L"更新已就绪":checking()?L"正在检查或下载更新":L"版本与自动更新";
+            case networks:return L"管理可信网络";
+            case autostart:return loginOn?L"取消登录时启动":L"登录时启动并收到托盘";
             case toggle:return has(enabled)?L"关闭同步并保留配对":L"开启同步并配对";
             case files:return has(fileSync)?L"关闭双向文件同步":L"开启双向文件同步";
             case suspend:return !has(enabled)?L"收至托盘":(has(paused)?L"继续同步":L"暂停同步");
-            case retry:return needTrust()?L"确认网络":(has(enabled)&&has(trusted)?L"重新连接":L"刷新网络");
+            case retry:return needTrust()?L"确认网络":(has(enabled)&&has(trusted)&&!has(paused)?
+                (has(paired)?L"重新连接":L"重新配对"):L"刷新网络");
             default:return L"退出";
         }
     }
     const wchar_t* badge()const{
         if(closing)return L"正在退出";
+        if(diagnostic)return L"仅诊断";
+        if(!monitoring)return L"等待系统";
+        if(locked && has(enabled))return L"已锁定";
         if(has(error))return L"请检查";
         if(!has(enabled))return has(pending)?L"待复核":L"未开启";
         if(has(paused))return L"已暂停";
         if(!has(online))return L"等待网络";
         if(!has(trusted))return L"待确认";
-        return tone==1?L"已连接":(tone==2?L"请检查":(has(paired)?L"准备中":L"配对中"));
+        if(tone==4)return L"待解锁";
+        if(tone==5)return L"上传中";
+        if(tone==6)return L"确认中";
+        return (tone==1||tone==3)?L"已连接":(tone==2?L"请检查":(has(paired)?L"准备中":L"配对中"));
     }
     std::wstring description()const{
         if(closing)return L"已停止新的同步，正在释放会话并核对临时映像。";
+        if(diagnostic)return L"托盘自检模式，未读取设置或连接手机。完成后可直接退出。";
+        if(!monitoring)return L"等待 Windows 网络及会话服务就绪，当前已停止同步。";
+        if(locked && has(enabled))return L"Windows 已锁定，解锁后自动检查连接。";
         if(has(error)&&!detail.empty())return detail;
         if(!has(enabled)&&!has(pending))return has(paired)?L"已保留手机配对。开启后将自动连接这部 iPhone。":L"将两台设备接入同一可信局域网，开启同步后按提示配对。";
         if(!has(online))return L"请连接可信 Wi-Fi 或有线局域网，等待网络就绪。";
         if(!has(trusted))return L"网络已变化。请先确认当前局域网可信，再点「确认网络」。";
-        if(has(paused)&&!has(pending))return L"同步已暂停，点「继续同步」即可恢复。";
+        if(has(paused)&&!has(pending))return L"同步已暂停，重启后仍保持暂停。点「继续同步」可恢复。";
         if(!detail.empty())return detail;
         return !has(enabled)?L"正在检查上一次会话的临时映像。":L"请保持 iPhone 解锁，等待建立连接。";
     }
@@ -106,8 +129,6 @@ void draw(Graphics& g,const State& s){
     g.Clear(Color(paper));
     logo(g,24,21,38);
     text(g,L"NekoClip",{72,14,206,50},24,ink,true);
-    box(g,{328,24,132,31},15,0xffe5ecf6);
-    text(g,L"独立版  ·  "+s.version,{328,23,132,31},13,0xff395779,false,true);
     RectF r{24,80,436,148};
     GraphicsPath p;roundPath(p,r,19);
     LinearGradientBrush b(r,Color(0xff132d54),Color(0xff135b73),17.0f);g.FillPath(&b,&p);
@@ -116,27 +137,40 @@ void draw(Graphics& g,const State& s){
     text(g,L"Windows",{153,94,130,32},19,white,true);
     box(g,{342,96,99,28},14,0x22ffffff);
     DWORD color=s.has(enabled)&&s.has(trusted)&&!s.has(paused)&&s.tone==1?0xff6be8bb:0xffcad9ed;
-    if(s.has(error)||s.needTrust()||(s.has(enabled)&&s.tone==2))color=0xffffce80;
+    if(s.has(error)||s.needTrust()||(s.has(enabled)&&(s.tone==2||s.tone==3)))color=0xffffce80;
     SolidBrush dot{Color(color)};g.FillEllipse(&dot,354,106,8,8);
     text(g,s.badge(),{365,95,71,29},13,white,true,true);
     text(g,s.description(),{43,129,398,48},14.0f,white,false,false,true);
     Pen rule(Color(0x3fffffff));g.DrawLine(&rule,44,182,440,182);
-    text(g,L"当前网络",{43,186,71,35},13,0xffbcd3e4);
-    text(g,s.has(online)?s.network:L"未检测到可用的本地网络",{114,186,330,35},13,white);
-    box(g,{24,244,436,160},17,white,0xffdfe6f0);
-    Pen divider(Color(0xffe6ebf2));g.DrawLine(&divider,44,324,440,324);
-    text(g,L"配对并同步",{43,257,340,28},16,ink,true);
-    text(g,L"文字、富文本和图片，锁屏时暂停",{43,285,343,26},13,dim);
-    text(g,L"双向同步文件",{43,337,345,28},16,ink,true);
-    text(g,L"支持 PDF 等，复制后手机可能立即取用",{43,365,345,26},13,dim);
+    text(g,s.has(online)?s.network:L"暂无可用局域网",{43,186,267,35},13,white);
+    box(g,{24,240,436,206},17,white,0xffdfe6f0);
+    Pen divider(Color(0xffe6ebf2));g.DrawLine(&divider,44,309,440,309);g.DrawLine(&divider,44,377,440,377);
+    text(g,L"配对并同步",{43,248,340,27},16,ink,true);
+    text(g,L"文字、富文本和图片，锁屏时暂停",{43,275,343,24},13,dim);
+    text(g,L"双向同步文件",{43,316,345,27},16,ink,true);
+    text(g,L"支持 PDF 等，复制后手机可能立即取用",{43,343,345,24},13,dim);
+    text(g,L"登录时启动",{43,384,345,27},16,ink,true);
+    text(g,s.loginConflict?L"另一份独立版已登记，请先在原程序中关闭":
+           s.loginUnavailable?L"请将程序保存在本机固定磁盘的较短路径":
+           L"仅显示托盘图标，沿用同步开关和可信网络",{43,411,345,24},13,dim);
     text(g,s.tray?L"最小化可收至托盘  ·  退出后停止同步":L"退出后停止同步  ·  下次打开保留配对",
-         {18,475,448,39},12.5f,dim,false,true);
+         {18,519,448,39},12.5f,dim,false,true);
 }
 void button(Graphics& g,const State& s,int id,bool pressed,bool focus){
     const auto& m=items.at(id-toggle);bool active=s.can(id);
     float w=float(m.w),h=float(m.h);
-    if(id==toggle||id==files){
-        g.Clear(Color(white));const bool on=s.has(id==toggle?enabled:fileSync);
+    if(id==upgrades){
+        g.Clear(Color(paper));
+        const auto label=s.diagnostic?L"独立版":s.staged()?L"重启更新":s.checking()?L"更新中":s.checkFailed()?L"查看更新":L"更新";
+        const DWORD fg=s.staged()?0xff00645a:0xff315b86;
+        box(g,{1,1,w-2,h-2},16,pressed?0xffccddef:s.staged()?0xffd1f2e7:0xffe3edf8);
+        text(g,L"v"+s.version+L"   ·   "+label+(s.diagnostic?L"":L"  ▾"),{0,0,w,h},13,fg,true,true);
+    }else if(id==networks){
+        g.Clear(Color(0xff164968));
+        box(g,{1,1,w-2,h-2},10,pressed?0xff154264:0xff24607b,active?0xff6a99b1:0xff416e88);
+        text(g,L"可信网络  ·  "+std::to_wstring(s.count()),{0,0,w,h},13,active?white:0xffabc6dc,false,true);
+    }else if(id==toggle||id==files||id==autostart){
+        g.Clear(Color(white));const bool on=id==autostart?s.loginOn:s.has(id==toggle?enabled:fileSync);
         DWORD base=on?(active?0xff007f74:0xff83b7b4):(active?0xff95a5b9:0xffd7dfe9);
         box(g,{4,5,46,26},13,base);
         SolidBrush knob{Color(white)};
@@ -148,7 +182,7 @@ void button(Graphics& g,const State& s,int id,bool pressed,bool focus){
         text(g,s.button(id),{0,0,w,h},14,!active?dim:primary?white:ink,true,true);
     }
     if(focus&&active){
-        Pen border(Color(id==suspend?white:0xff346ece),1.3f);
+        Pen border(Color(id==suspend||id==networks?white:0xff346ece),1.3f);
         border.SetDashStyle(DashStyleDash);
         GraphicsPath p;roundPath(p,{2.5f,2.5f,w-5,h-5},11);g.DrawPath(&border,&p);
     }

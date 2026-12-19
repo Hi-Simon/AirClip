@@ -146,6 +146,8 @@ impl File {
 pub struct Batch {
     pub revision: i64,
     pub files: Vec<File>,
+    // 单个实况条目可公开两种资源。按源索引和精确 UTI 取用，不拼接设备路径。
+    sources: Vec<(usize, &'static str)>,
     pub notes: bool,
 }
 impl From<Pdf> for Batch {
@@ -153,6 +155,7 @@ impl From<Pdf> for Batch {
         Self {
             revision: p.revision,
             notes: p.notes,
+            sources: Vec::new(),
             files: vec![File {
                 kind: 1,
                 size: p.size,
@@ -161,6 +164,14 @@ impl From<Pdf> for Batch {
     }
 }
 impl Batch {
+    pub fn source(&self, index: usize) -> Option<(usize, &'static str)> {
+        let file = self.files.get(index)?;
+        if self.sources.is_empty() {
+            Some((index, file.uti()?))
+        } else {
+            self.sources.get(index).copied()
+        }
+    }
     pub fn matches(&self, expected: &[(&str, usize)]) -> bool {
         !self.notes
             && self.files.len() == expected.len()
@@ -195,41 +206,98 @@ pub fn batch_for(s: &PasteboardSnapshot, confirm: bool) -> Option<Batch> {
     {
         return None;
     }
-    let mut files = Vec::new();
+    const STILL: [&str; 3] = ["public.heic", "public.heif", "public.jpeg"];
+    const MOV: &str = "com.apple.quicktime-movie";
+    const LIVE: &str = "com.apple.live-photo";
+    const BUNDLE: &str = "com.apple.live-photo-bundle";
+    const FOLDER: &str = "public.folder";
+    const ZIP: &str = "public.zip-archive";
+    const FILES_NODE: &str = "com.apple.DocumentManager.FINode.File";
+    let (mut files, mut sources) = (Vec::new(), Vec::new());
+    let mut notes = false;
     files.try_reserve_exact(s.items.len()).ok()?;
+    sources.try_reserve_exact(s.items.len()).ok()?;
     for (i, item) in s.items.iter().enumerate() {
-        let [kind] = item.types.as_slice() else {
-            return None;
-        };
-        let [d] = item.data.as_slice() else {
-            return None;
-        };
-        if item.index != i || &d.uti != kind {
+        if item.index!=i || item.types.is_empty() || item.types.len()>8 || item.types.len()!=item.data.len() ||
+          item.types.iter().enumerate().any(|(j,t)|item.types[..j].contains(t)) ||
+          item.data.iter().enumerate().any(|(j,d)|!item.types.contains(&d.uti)||
+              item.data[..j].iter().any(|v|v.uti==d.uti)||
+              !matches!(d.payload,Payload::Promised{size} if size.is_none_or(|n|n>=0&&(n as u64)<=crate::resource::DATA as u64))) {
             return None;
         }
-        let Payload::Promised { size } = d.payload else {
-            return None;
+        let has = |tag: &str| item.types.iter().any(|t| t == tag);
+        let only = |allowed: &[&str]| item.types.iter().all(|t| allowed.contains(&t.as_str()));
+        let mut push = |source: &'static str, output: &str| -> Option<()> {
+            if files.len() >= MAX_ITEMS {
+                return None;
+            }
+            let d = item.data.iter().find(|d| d.uti == source)?;
+            let Payload::Promised { size } = d.payload else {
+                return None;
+            };
+            let file = File {
+                kind: (TYPES.iter().position(|(_, u)| *u == output)? + 1) as u32,
+                size: size.map(|n| n as usize),
+            };
+            if !file.valid() {
+                return None;
+            }
+            files.push(file);
+            sources.push((i, source));
+            Some(())
         };
-        let kind = (1 + TYPES.iter().position(|(_, uti)| uti == kind)?) as u32;
-        if s.items.len() == 1 && (kind == 1 || !confirm && matches!(kind, 7 | 8 | 15)) {
+        if has(PDF) && only(&[PDF, NOTES, "public.png", "public.jpeg"]) {
+            notes |= has(NOTES);
+            push(PDF, PDF)?;
+        } else if has(ZIP) && has(NOTES) && only(&[ZIP, NOTES, "public.png", "public.jpeg"]) {
+            // 和 PDF 一样，仅取明确提供的 ZIP。笔记本身、缩略图和来源路径均不取用。
+            notes = true;
+            push(ZIP, ZIP)?;
+        } else if item.types.len() == 2 && has(ZIP) && has(FILES_NODE) {
+            // 「文件」单独复制 ZIP 会附带文件管理器的内部记录。两个声明已经检查过，
+            // 只选择公开 ZIP。不要请求、解析或追踪内部记录，也不放宽其他格式。
+            push(ZIP, ZIP)?;
+        } else if (has(FOLDER) || has(ZIP)) && only(&[FOLDER, ZIP]) {
+            // 只接收可独立交付的 ZIP。即使声称是目录也必须通过文件助手的容器签名检查。
+            push(if has(ZIP) { ZIP } else { FOLDER }, ZIP)?;
+        } else if (has(MOV) || has(LIVE) || has(BUNDLE))
+            && only(&[
+                LIVE,
+                BUNDLE,
+                MOV,
+                "public.jpeg",
+                "public.heic",
+                "public.heif",
+                "public.png",
+                "public.image",
+            ])
+        {
+            let still = STILL.iter().copied().find(|u| has(u));
+            if let Some(still) = still.filter(|_| has(MOV)) {
+                push(still, still)?;
+                push(MOV, MOV)?;
+            } else if has(BUNDLE) || has(LIVE) {
+                push(if has(BUNDLE) { BUNDLE } else { LIVE }, LIVE)?;
+            } else if item.types.len() == 1 {
+                push(MOV, MOV)?;
+            } else {
+                return None;
+            }
+        } else if let [tag] = item.types.as_slice() {
+            let (id, (_, uti)) = TYPES.iter().enumerate().find(|(_, (_, uti))| *uti == tag)?;
+            if !confirm && s.items.len() == 1 && matches!(id + 1, 7..=10 | 15 | 18) {
+                return None;
+            }
+            push(uti, uti)?;
+        } else {
             return None;
         }
-        let file = File {
-            kind,
-            size: match size {
-                Some(n) => Some(n.try_into().ok()?),
-                None => None,
-            },
-        };
-        if !file.valid() {
-            return None;
-        }
-        files.push(file)
     }
     Some(Batch {
         revision,
         files,
-        notes: false,
+        sources,
+        notes,
     })
 }
 
@@ -253,6 +321,80 @@ mod tests {
                     })
                     .collect(),
             }],
+        }
+    }
+    #[test]
+    fn archive_in_notes_requires_a_public_zip_and_never_uses_the_preview() {
+        const ZIP: &str = "public.zip-archive";
+        for tags in [
+            vec![NOTES, ZIP],
+            vec![ZIP, "public.png", NOTES],
+            vec!["public.jpeg", NOTES, ZIP],
+        ] {
+            let doc = batch(&sample(&tags, None)).unwrap();
+            assert_eq!(doc.files.len(), 1);
+            assert_eq!(doc.source(0), Some((0, ZIP)));
+            assert!(doc.notes && doc.pdf().is_none());
+        }
+        for t in [
+            "public.file-url",
+            "org.nspasteboard.ConcealedType",
+            "public.data",
+            "unknown",
+            "public.text",
+            "public.folder",
+            ZIP,
+        ] {
+            assert!(batch(&sample(&[NOTES, ZIP, t], None)).is_none());
+        }
+        assert!(batch(&sample(&[NOTES, "public.folder"], None)).is_none());
+        assert!(batch(&sample(&[NOTES, ZIP], Some(0))).is_none());
+    }
+    #[test]
+    fn files_uses_the_public_zip_only_and_rejects_unknown_sidecars() {
+        const ZIP: &str = "public.zip-archive";
+        const TAG: &str = "com.apple.DocumentManager.FINode.File";
+        for types in [[ZIP, TAG], [TAG, ZIP]] {
+            let mut meta = sample(&types, None);
+            meta.items[0].data.reverse();
+            let plan = batch(&meta).unwrap();
+            assert_eq!(plan.files.len(), 1);
+            assert_eq!(plan.source(0), Some((0, ZIP)));
+            assert_eq!(plan.files[0].uti(), Some(ZIP));
+            assert_eq!(plan.source(1), None);
+            assert!(!plan.notes);
+            assert!(crate::rich::inspect(&meta).is_none());
+            assert!(crate::media::inspect(&meta).is_none());
+        }
+        for blocked in [
+            "org.nspasteboard.ConcealedType",
+            "public.file-url",
+            "public.url",
+            "com.apple.unknown",
+            NOTES,
+            ZIP,
+            TAG,
+            "public.data",
+        ] {
+            assert!(batch(&sample(&[ZIP, TAG, blocked], None)).is_none());
+        }
+        for types in [
+            &[TAG][..],
+            &[TAG, "public.folder"],
+            &[TAG, "public.data"],
+            &[TAG, "public.file-url"],
+            &[ZIP, "com.apple.unknown"],
+        ] {
+            assert!(batch(&sample(types, None)).is_none());
+        }
+        for i in 0..2 {
+            let mut meta = sample(&[ZIP, TAG], None);
+            meta.items[0].data[i].payload = Payload::Inline(vec![1]);
+            assert!(batch(&meta).is_none());
+            meta.items[0].data[i].payload = Payload::Promised { size: Some(-1) };
+            assert!(batch(&meta).is_none());
+            meta.items[0].data.remove(i);
+            assert!(batch(&meta).is_none());
         }
     }
     #[test]
@@ -294,6 +436,62 @@ mod tests {
         let mut a = sample(&[PDF], None);
         a.pasteboard_name = Some("other".into());
         assert!(inspect(&a).is_none());
+    }
+    #[test]
+    fn multi_notes_pdf_and_live_pair_keep_exact_request_indices() {
+        let mut p = sample(&[PDF, NOTES], None);
+        let mut b = sample(
+            &[
+                "com.apple.live-photo",
+                "public.heic",
+                "com.apple.quicktime-movie",
+            ],
+            None,
+        )
+        .items
+        .remove(0);
+        b.index = 1;
+        p.items.push(b);
+        let batch1 = batch(&p).unwrap();
+        assert!(batch1.notes);
+        assert_eq!(batch1.source(0), Some((0, PDF)));
+        assert_eq!(batch1.source(1), Some((1, "public.heic")));
+        assert_eq!(batch1.source(2), Some((1, "com.apple.quicktime-movie")));
+        assert_eq!(batch1.source(3), None);
+        assert_eq!(
+            batch(&sample(&["public.folder", "public.zip-archive"], None))
+                .unwrap()
+                .source(0),
+            Some((0, "public.zip-archive"))
+        );
+        for t in [
+            "org.nspasteboard.ConcealedType",
+            "public.file-url",
+            "unknown",
+        ] {
+            assert!(batch(&sample(&[PDF, t], None)).is_none());
+            assert!(
+                batch(&sample(
+                    &[
+                        "com.apple.live-photo",
+                        "public.heic",
+                        "com.apple.quicktime-movie",
+                        t
+                    ],
+                    None
+                ))
+                .is_none()
+            );
+            assert!(batch(&sample(&["public.folder", t], None)).is_none());
+        }
+        for t in ["com.compuserve.gif", "public.heic", "public.heif"] {
+            assert!(batch(&sample(&[t], None)).is_none());
+            assert!(
+                batch_for(&sample(&[t], Some(256)), true)
+                    .unwrap()
+                    .matches(&[(t, 256)])
+            );
+        }
     }
     #[test]
     fn batches_use_checked_types_and_indices() {
