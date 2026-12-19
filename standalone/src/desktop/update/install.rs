@@ -38,7 +38,7 @@ impl Exclusive {
             // SAFETY: 和原生窗口使用相同的单实例名称，不获得互斥量所有权，只保留句柄。
             let exists = unsafe {
                 SetLastError(0);
-                let h = CreateMutexW(std::ptr::null(), 0, w!("Local\\NekoClip.Desktop.1"));
+                let h = CreateMutexW(std::ptr::null(), 0, super::super::DESKTOP_MUTEX);
                 if h.is_null() {
                     return Err(Error::Busy);
                 }

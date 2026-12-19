@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma code_page(65001)
+#define STRING1(x) #x
+#define STRING(x) STRING1(x)
+#define AIRCLIP_VERSION STRING(MAJOR) "." STRING(MINOR) "." STRING(PATCH)
+101 ICON "AirClip.ico"
+102 RCDATA "AirClip.pbgra"
+1 VERSIONINFO
+ FILEVERSION MAJOR,MINOR,PATCH,0
+ PRODUCTVERSION MAJOR,MINOR,PATCH,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "Hi-Simon\0"
+            VALUE "FileDescription", "AirClip 无线剪贴板\0"
+            VALUE "FileVersion", AIRCLIP_VERSION "\0"
+            VALUE "InternalName", "AirClip\0"
+            VALUE "LegalCopyright", "Copyright 2026 Hi-Simon and AirClip contributors\0"
+            VALUE "OriginalFilename", "AirClip.exe\0"
+            VALUE "ProductName", "AirClip\0"
+            VALUE "ProductVersion", AIRCLIP_VERSION "\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

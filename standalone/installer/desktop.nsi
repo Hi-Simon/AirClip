@@ -23,10 +23,12 @@ VIAddVersionKey "FileDescription" "AirClip 独立版安装程序"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "AirClip contributors. GPL-2.0-only"
 Var portable
+!define MUI_ICON "${APP_ICON}"
+!define MUI_UNICON "${APP_ICON}"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "在 Windows 上安装 AirClip"
 !define MUI_WELCOMEPAGE_TEXT "在同一可信网络的 iPhone 和 Windows 上复制文字、图片和文件。只安装独立版，无需 NekoDrop。$\r$\n$\r$\n请先确认能在 iPhone 上开启开发者模式，并同意开发配对。配对权限大于剪贴板，请只连接自己的设备。安装后从开始菜单打开 AirClip。$\r$\n$\r$\n配对后自动匹配 iOS 和手机服务，缺少资源时需联网下载约 17 MiB。请确认有权使用相关资源。"
-!define MUI_FINISHPAGE_TEXT "从开始菜单打开「AirClip 独立版」。选择可信网络，按提示与自己的手机配对。需要文件同步时再单独开启文件选项。$\r$\n$\r$\n每天自动检查 GitHub，验签后下次启动安装。可从右上角「更新」关闭。沿用同一 Windows 用户的配对和配置。登录启动需单独开启。"
+!define MUI_FINISHPAGE_TEXT "从开始菜单打开「AirClip 独立版」。选择可信网络，按提示与自己的手机配对。需要文件同步时再单独开启文件选项。$\r$\n$\r$\n每天自动检查 GitHub，验签后下次启动安装。可从右上角「关于」关闭。沿用同一 Windows 用户的配对和配置。登录启动需单独开启。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -59,7 +61,7 @@ Function .onInit
   ${EndIf}
   ReadRegStr $0 HKCU "${UNKEY}" "InstallLocation"
   ${If} $0 != ""
-    MessageBox MB_OK|MB_ICONSTOP "已安装 AirClip 独立版。请从主窗口右上角「更新」检查新版。修复安装时请先正常卸载，配对和设置会保留。" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "已安装 AirClip 独立版。请从主窗口右上角「关于」检查新版。修复安装时请先正常卸载，配对和设置会保留。" /SD IDOK
     Abort
   ${EndIf}
 FunctionEnd

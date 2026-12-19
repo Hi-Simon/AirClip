@@ -6,10 +6,10 @@
 
 在普通用户权限的 Visual Studio 开发者 PowerShell 中运行。项目需要 PowerShell 7.4 以上、Git、Rust Stable 的 `x86_64-pc-windows-msvc` 工具链、Clippy、MSVC C++ 桌面组件、Windows SDK 和系统 tar。发布检查使用 Rust 1.100.1 与 PowerShell 7.6.9。只构建应用和测试时不需要 NSIS、iPhone、Apple 映像或任何签名私钥。
 
-使用 [0.9.8 对应源码](https://github.com/Hi-Simon/AirClip/releases/download/v0.9.8/AirClip-0.9.8-Desktop-source.zip) 时，解压后在含有 `build.ps1` 的 `AirClip` 目录执行。也可以直接获取标签。
+使用 [0.9.9 对应源码](https://github.com/Hi-Simon/AirClip/releases/download/v0.9.9/AirClip-0.9.9-Desktop-source.zip) 时，解压后在含有 `build.ps1` 的 `AirClip` 目录执行。也可以直接获取标签。
 
 ```powershell
-git clone --branch v0.9.8 --depth 1 https://github.com/Hi-Simon/AirClip.git
+git clone --branch v0.9.9 --depth 1 https://github.com/Hi-Simon/AirClip.git
 Set-Location AirClip
 rustup target add x86_64-pc-windows-msvc
 rustup component add clippy rustfmt
@@ -24,12 +24,16 @@ rustup component add clippy rustfmt
 ./build.ps1 -Task Test
 ./build.ps1 -Task Build
 ./standalone/desktop-package.ps1 -VerifyOnly
+./standalone/check-about.ps1
 ./standalone/update/check.ps1
 ```
 
 - `Test` 执行 Clippy、库测试和合成的独立版收发回放。标记为忽略的项目另有条件，例如公开联网、交互式桌面、指定资源或签名发行包。
-- `Build` 只构建桌面入口，程序在 `dist/AirClip-0.9.8-Desktop-Auto/AirClip.exe`。请保留同目录的声明和 `licenses`。首次运行前请阅读[使用须知](../standalone/START.txt)。
-- `check.ps1` 在测试目录创建一次性密钥和两个虚构版本，离线回放更新与回滚。先退出正在运行的独立版，避免争用单实例锁。这个测试不会签发正式更新或连接手机。
+- `Build` 只构建桌面入口，程序在 `dist/AirClip-0.9.9-Desktop-Auto/AirClip.exe`。请保留同目录的声明和 `licenses`。首次运行前请阅读[使用须知](../standalone/START.txt)。
+- `check-about.ps1` 使用隐藏窗口与模拟状态，检查「关于」、更新入口、外部链接、四档缩放和重复开关后的资源释放。测试不会打开外部页面或连接手机。
+- `check.ps1` 在测试目录创建一次性密钥和两个虚构版本，离线回放更新与回滚。回放程序使用独立的实例锁和模拟设置，可以保留在用的正式版。这个测试不会签发正式更新或连接手机。
+
+图标来自 [AirClip 矢量原稿](airclip.svg)。正式构建在编译机用 PowerShell 7、WPF 和 Windows SDK 的 `rc.exe` 生成九档 ICO、预览 PNG 和版本资源，产物位于 `target/static-099/art/`。直接执行 `cargo build` 会使用调试图标。运行发行版时无需加载 WPF。发布新版本时一起更新[版本徽章](badges/version.svg)和安装链接。
 
 需要生成安装包时，请使用 NSIS 3.13 官方发行版。在 PowerShell 为 `AIRCLIP_NSIS` 设置其 `Bin\makensis.exe` 的路径，或把该目录加入当前进程的 PATH。脚本核对编译器 SHA-256，不匹配时停止。
 
@@ -54,6 +58,7 @@ rustup component add clippy rustfmt
 | 功能 | 入口 |
 | --- | --- |
 | 原生窗口、托盘和登录启动 | [desktop.cpp](../standalone/src/desktop.cpp) 和 [desktop.rs](../standalone/src/desktop.rs) |
+| 关于、作者和应用图标 | [about.h](../standalone/src/desktop/about.h) 和 [构建工具](../standalone/art) |
 | 更新状态、网络、校验与替换 | [update.rs](../standalone/src/desktop/update.rs) 和 [更新模块](../standalone/src/desktop/update) |
 | 配对、资源和恢复 | [enroll.rs](../standalone/src/enroll.rs)、[images.rs](../standalone/src/images.rs)、[无线链路](../transport/wireless/src) |
 | 文字、内嵌图与附件 | [rich.rs](../standalone/src/rich.rs)、[webarchive.rs](../standalone/src/webarchive.rs)、[文件提供器](../standalone/helper) |

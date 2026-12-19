@@ -25,6 +25,9 @@ use std::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 use windows_sys::w;
 
+// 与原生主窗口共用实例锁。离线测试有自己的桌面入口和互斥量。
+const DESKTOP_MUTEX: windows_sys::core::PCWSTR = w!("Local\\NekoClip.Desktop.1");
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Route {

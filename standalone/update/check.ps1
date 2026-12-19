@@ -10,7 +10,10 @@ $target=[IO.Path]::GetFullPath("$root/target")
 $lab=Join-Path $target ('upgrade-lab-'+[guid]::NewGuid().ToString('N'))
 $build=Join-Path $target 'update-fixtures'
 if ((Get-Item -LiteralPath $target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw '构建目录不能是链接。'}
-if (Get-Process -Name 'AirClip','airclip-desktop','NekoClipDesktop','nekoclip-desktop' -ErrorAction SilentlyContinue){throw '请退出独立版后再运行跨进程检查。'}
+# 跨进程回放只使用另一个测试实例锁和合成数据，不影响正在工作的正式版。
+if (Get-Process -Name 'AirClip','apply' -ErrorAction SilentlyContinue | Where-Object {
+    $_.Path -and $_.Path.StartsWith("$target\upgrade-lab-",[StringComparison]::OrdinalIgnoreCase)
+}){throw '另一个更新回放测试尚未退出。'}
 $null=New-Item -ItemType Directory -Path $lab
 $issuer=[Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
 function Assert-UpdateFixture([bool]$Condition,[string]$Check){

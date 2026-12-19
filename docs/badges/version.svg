@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="105" height="20" role="img" aria-label="最新版本 v0.9.9">
+  <title>最新版本 v0.9.9</title>
+  <defs>
+    <linearGradient id="gloss" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".11"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <clipPath id="edge"><rect width="105" height="20" rx="3"/></clipPath>
+  </defs>
+  <g clip-path="url(#edge)">
+    <path fill="#49505a" d="M0 0h58v20H0z"/>
+    <path fill="#7353b7" d="M58 0h47v20H58z"/>
+    <rect width="105" height="20" fill="url(#gloss)"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Segoe UI,Microsoft YaHei,sans-serif" font-size="11">
+    <text x="29" y="14">最新版本</text>
+    <text x="81.5" y="14">v0.9.9</text>
+  </g>
+</svg>

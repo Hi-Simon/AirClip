@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
-const OLD: Version = Version([0, 9, 7]);
-const NEW: Version = Version([0, 9, 8]);
+const OLD: Version = Version([0, 9, 8]);
+const NEW: Version = Version([0, 9, 9]);
 
 struct Lab {
     base: PathBuf,

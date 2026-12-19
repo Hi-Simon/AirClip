@@ -67,6 +67,8 @@ mod images {
 }
 
 mod desktop {
+    const DESKTOP_MUTEX: windows_sys::core::PCWSTR =
+        windows_sys::w!("Local\\AirClip.UpdateFixture.1");
     pub fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
     }

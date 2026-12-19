@@ -8,12 +8,22 @@ $ErrorActionPreference='Stop'
 $release=& "$PSScriptRoot/build.ps1" -VerifyOnly
 $base=[IO.Path]::GetFullPath((Join-Path $root 'target'))
 if(!(Test-Path -LiteralPath $base -PathType Container) -or ((Get-Item -LiteralPath $base -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw '隔离目录不可用'}
-$lab=[IO.Path]::GetFullPath((Join-Path $base ('setup-098-'+[guid]::NewGuid().ToString('N'))))
+$lab=[IO.Path]::GetFullPath((Join-Path $base ('airclip-setup-'+[guid]::NewGuid().ToString('N'))))
 $dest=[IO.Path]::GetFullPath((Join-Path $lab '中文 空格'))
 $reg='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AirClip'
 $link=Join-Path ([Environment]::GetFolderPath('Programs')) 'AirClip 独立版.lnk'
+function Get-AirClipRegistration {
+    $shortcut=if(Test-Path -LiteralPath $link -PathType Leaf){(Get-FileHash -LiteralPath $link).Hash}else{'无'}
+    $values=if(Test-Path -LiteralPath $reg){
+        Get-ItemProperty -LiteralPath $reg | Select-Object DisplayName,DisplayVersion,InstallLocation,DisplayIcon,UninstallString,EstimatedSize
+    }
+    $login=(Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name AirClip -ErrorAction SilentlyContinue).AirClip
+    ConvertTo-Json -InputObject @($shortcut,$values,$login) -Compress
+}
+# 只检查是否改变，不输出当前用户的路径或启动参数。
+$initial=Get-AirClipRegistration
 function Assert-IsolatedDesktop {
-    if((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $link)){throw '遇到本版安装记录或快捷方式，停止测试'}
+    if((Get-AirClipRegistration) -cne $initial){throw '免注册测试更改了系统中的安装记录、快捷方式或登录项，已停止。'}
 }
 function Start-PackageCheck([string]$File,[string]$Arguments){
     $p=Start-Process -FilePath $File -ArgumentList $Arguments -WorkingDirectory $lab -PassThru -WindowStyle Hidden
@@ -55,9 +65,9 @@ try{
     $left=@(Get-ChildItem -LiteralPath $dest -Force)
     if($left.Count -ne 1 -or $left[0].FullName -cne $keep -or [IO.File]::ReadAllText($keep) -cne '未加入安装清单'){throw '卸载范围异常'}
     Assert-IsolatedDesktop
-    [pscustomobject]@{程序=$release.摘要;安装清单一致=$files.Count;中文空格路径=$true;拒绝非空目录=$true;拒绝无标记卸载=$true;保留外来文件=$true;注册及快捷方式=$false;启动同步=$false}
+    [pscustomobject]@{程序=$release.摘要;安装清单一致=$files.Count;中文空格路径=$true;拒绝非空目录=$true;拒绝无标记卸载=$true;保留外来文件=$true;原安装记录与登录项未变=$true;启动同步=$false}
 }finally{
-    if((Test-Path -LiteralPath $lab) -and [IO.Path]::GetDirectoryName($lab) -ceq $base -and [IO.Path]::GetFileName($lab) -cmatch '^setup-098-[a-f0-9]{32}$'){
+    if((Test-Path -LiteralPath $lab) -and [IO.Path]::GetDirectoryName($lab) -ceq $base -and [IO.Path]::GetFileName($lab) -cmatch '^airclip-setup-[a-f0-9]{32}$'){
         $check=@(Get-Item -LiteralPath $lab -Force)+@(Get-ChildItem -LiteralPath $lab -Force -Recurse)
         if($check|Where-Object {($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($_.FullName -cne $lab -and !$_.FullName.StartsWith("$lab\",[StringComparison]::OrdinalIgnoreCase))}){throw '测试目录被替换，停止清理'}
         Remove-Item -LiteralPath $lab -Force -Recurse

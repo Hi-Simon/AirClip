@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // 只给发布脚本指定的桌面入口链接图标。库、测试和插件无需资源编译器。
+    println!("cargo:rerun-if-env-changed=AIRCLIP_DESKTOP_RES");
+    if let Ok(path) = std::env::var("AIRCLIP_DESKTOP_RES")
+        && !path.is_empty()
+    {
+        println!("cargo:rerun-if-changed={path}");
+        println!("cargo:rustc-link-arg-bin=airclip-desktop={path}");
+    }
     // Rust 和 OLE 通过数字协商文件表示，绝不从管道接收路径、扩展名或文件名。
     println!("cargo:rerun-if-changed=helper/kinds.inc");
     println!("cargo:rerun-if-changed=helper/copied.h");
@@ -37,6 +45,7 @@ fn main() {
         "src/network.h",
         "src/desktop/login.h",
         "src/desktop/update.h",
+        "src/desktop/about.h",
         "src/panel.h",
         "helper/provider.h",
         "helper/transfer.h",

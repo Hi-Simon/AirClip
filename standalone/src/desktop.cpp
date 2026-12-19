@@ -18,6 +18,7 @@
 #include "panel.h"
 #include "desktop/login.h"
 #include "desktop/update.h"
+#include "desktop/about.h"
 
 namespace ui {
 using namespace panel;
@@ -52,7 +53,8 @@ extern "C" void nc_update_wake() noexcept {
 }
 struct App {
     software::Control upgrade{};
-    bool restartRequested{},restartSafe{},manualCheck{},probe{};
+    bool restartRequested{},restartSafe{},probe{};
+    about::Window info;
     Command command{};
     Known known{};
     login::Registry runKey;
@@ -67,7 +69,7 @@ struct App {
         state.loginUnavailable=current==login::State::unavailable;
     }
     HWND main{};
-    HICON icon{};
+    HICON icon{},smallIcon{};
     float scale=1.0f;
     State state;
     network::Route route{};
@@ -102,6 +104,7 @@ struct App {
         }
     }
     void redraw(){
+        info.refresh();
         EnableWindow(GetDlgItem(main,201),state.has(online));
         // 仅对辅助技术公开固定状态，不带网络名、配对码或剪贴板内容。
         auto summary=std::wstring(state.badge());
@@ -129,7 +132,7 @@ struct App {
         notify.hWnd=main;notify.uID=1;
         notify.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;
         notify.uCallbackMessage=trayEvent;
-        notify.hIcon=icon;
+        notify.hIcon=smallIcon?smallIcon:icon;
         wcscpy_s(notify.szTip,L"AirClip");
         state.tray=Shell_NotifyIconW(NIM_ADD,&notify)!=FALSE;
         if(!state.tray&&!IsWindowVisible(main)&&!state.closing&&initialized)restore();
@@ -149,7 +152,7 @@ struct App {
             if(!state.has(paused))AppendMenuW(popup,MF_STRING,retry,state.button(retry));
         }
         AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
-        if(!state.diagnostic)AppendMenuW(popup,MF_STRING,upgrades,state.staged()?L"重启安装更新…":L"版本与更新…");
+        if(!state.diagnostic)AppendMenuW(popup,MF_STRING,upgrades,state.staged()?L"关于 AirClip（更新已就绪）…":L"关于 AirClip…");
         AppendMenuW(popup,MF_STRING,quit,L"退出");
         POINT at{};GetCursorPos(&at);
         SetForegroundWindow(main);
@@ -201,6 +204,7 @@ struct App {
     void close(){
         if(state.closing)return;
         state.closing=true;
+        info.destroy();
         KillTimer(main,software::timer);
         redraw();command(Quit,&route);
     }
@@ -266,26 +270,26 @@ struct App {
     }
     void versions(){
         if(state.diagnostic||state.closing||modal)return;
-        if(!IsWindowVisible(main))restore();
         software::read(state,upgrade);
-        modal=true;
-        const auto id=software::choose(main,state);
-        modal=false;
-        if(state.closing)return;
-        if(id==software::restart&&state.staged()&&!state.locked){
-            if(confirm(L"现在安装已验证的独立版更新吗？\n\n请先完成文件粘贴。程序会停止同步，复核临时映像后再重启。手机配对、可信网络和开关设置都会保留。",false)){
+        if(!info.open(main,state,icon,smallIcon))
+            MessageBoxW(main,L"无法打开关于窗口。请重试。",title,MB_OK|MB_ICONWARNING);
+    }
+    void updateAction(UINT id){
+        if(state.diagnostic||state.closing||state.locked||modal||!info.handle())return;
+        if(id==software::restart&&state.staged()&&!state.checking()){
+            modal=true;
+            const bool yes=MessageBoxW(info.handle(),L"现在安装已验证的独立版更新吗？\n\n请先完成文件粘贴。程序会停止同步，复核临时映像后再重启。手机配对、可信网络和开关设置都会保留。",
+                L"AirClip · 版本更新",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES;
+            modal=false;
+            if(yes&&!state.closing&&!state.locked&&state.staged()&&info.handle()){
                 restartRequested=true;
                 close();
             }
         }else if(id==software::manual||id==software::toggleAuto){
-            manualCheck=id==software::manual;
+            if(id==software::manual&&(state.staged()||state.checking()))return;
             software::read(state,upgrade,id);
             software::schedule(main,state,id==software::toggleAuto);
             redraw();
-            if(state.checkFailed()&&!state.checking()){
-                manualCheck=false;
-                MessageBoxW(main,state.updateText.c_str(),L"AirClip · 更新",MB_OK|MB_ICONWARNING);
-            }
         }
     }
     void click(int id){
@@ -332,6 +336,7 @@ struct App {
         inbox.window=nullptr;watch.stop();
         if(registered){WTSUnRegisterSessionNotification(main);registered=false;}
         if(state.tray)Shell_NotifyIconW(NIM_DELETE,&notify);
+        if(smallIcon){DestroyIcon(smallIcon);smallIcon=nullptr;}
         if(icon){DestroyIcon(icon);icon=nullptr;}
     }
     void paint(){
@@ -354,7 +359,8 @@ struct App {
             show=RegisterWindowMessageW(L"NekoClip.Desktop.Activate.v1");
             scale=GetDpiForWindow(main)/96.0f;
             icon=makeIcon(48);
-            SendMessageW(main,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(icon));
+            smallIcon=makeIcon(GetSystemMetricsForDpi(SM_CXSMICON,GetDpiForWindow(main)));
+            SendMessageW(main,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(smallIcon?smallIcon:icon));
             SendMessageW(main,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(icon));
             for(auto& item:items){
                 if(!CreateWindowExW(0,L"BUTTON",state.button(item.id),WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,
@@ -416,17 +422,14 @@ struct App {
             network::sent=false;
             if(!state.locked)SetTimer(main,refreshTimer,320,nullptr);
             return 0;
+        case about::perform:
+            if(lp&&info.handle()==reinterpret_cast<HWND>(lp))updateAction(static_cast<UINT>(wp));
+            return 0;
         case software::wake:
             if(!state.closing&&!state.diagnostic){
                 software::read(state,upgrade);
                 software::schedule(main,state,false);
                 redraw();
-                if(manualCheck&&!state.checking()){
-                    manualCheck=false;
-                    if(!modal&&IsWindowVisible(main)&&!state.locked)
-                        MessageBoxW(main,state.updateText.c_str(),L"AirClip · 更新",
-                            MB_OK|(state.checkFailed()?MB_ICONWARNING:MB_ICONINFORMATION));
-                }
             }
             return 0;
         case WM_TIMER:
@@ -495,6 +498,7 @@ struct App {
         }
         MSG m{};
         while(GetMessageW(&m,nullptr,0,0)>0){
+            if(info.route(m))continue;
             if(m.message==WM_KEYDOWN&&m.wParam==VK_ESCAPE){
                 if(state.tray)ShowWindow(main,SW_HIDE);continue;
             }

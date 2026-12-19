@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="129" height="20" role="img" aria-label="Rust + C++ Win32">
+  <title>Rust + C++ Win32</title>
+  <defs>
+    <linearGradient id="gloss" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".11"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <clipPath id="edge"><rect width="129" height="20" rx="3"/></clipPath>
+  </defs>
+  <g clip-path="url(#edge)">
+    <path fill="#49505a" d="M0 0h79v20H0z"/>
+    <path fill="#73508c" d="M79 0h50v20H79z"/>
+    <rect width="129" height="20" fill="url(#gloss)"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Segoe UI,Microsoft YaHei,sans-serif" font-size="11">
+    <text x="39.5" y="14">Rust + C++</text>
+    <text x="104" y="14">Win32</text>
+  </g>
+</svg>

@@ -11,7 +11,7 @@ struct Item {int id,x,y,w,h;};
 constexpr std::array<Item,8> items{{
     {toggle,390,257,54,36},{files,390,325,54,36},
     {suspend,24,472,160,44},{retry,194,472,156,44},{quit,360,472,100,44},
-    {autostart,390,393,54,36},{networks,322,186,120,34},{upgrades,282,20,178,38}
+    {autostart,390,393,54,36},{networks,322,186,120,34},{upgrades,308,20,152,38}
 }};
 struct State {
     unsigned flags{},tone{};
@@ -37,7 +37,7 @@ struct State {
     }
     const wchar_t* button(int id)const {
         switch(id){
-            case upgrades:return staged()?L"更新已就绪":checking()?L"正在检查或下载更新":L"版本与自动更新";
+            case upgrades:return staged()?L"关于 AirClip，更新已就绪":L"关于 AirClip";
             case networks:return L"管理可信网络";
             case autostart:return loginOn?L"取消登录时启动":L"登录时启动并收到托盘";
             case toggle:return has(enabled)?L"关闭同步并保留配对":L"开启同步并配对";
@@ -115,12 +115,30 @@ void configure(Graphics& g,float scale){
     g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
 }
 void logo(Graphics& g,float x,float y,float size){
+    // 嵌入的预乘透明像素可直接由 GDI+ 缩放，不需要图片解码器或常驻缓存。
+    const auto instance=GetModuleHandleW(nullptr);
+    constexpr int edge=128;
+    const auto res=FindResourceW(instance,MAKEINTRESOURCEW(102),MAKEINTRESOURCEW(10));
+    if(res && SizeofResource(instance,res)==edge*edge*4){
+        if(auto pixels=static_cast<BYTE*>(LockResource(LoadResource(instance,res)))){
+            Bitmap image(edge,edge,edge*4,PixelFormat32bppPARGB,pixels);
+            const auto saved=g.Save();
+            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+            g.SetPixelOffsetMode(PixelOffsetModeHalf);
+            auto ok=g.DrawImage(&image,RectF(x,y,size,size),0,0,edge,edge,UnitPixel);
+            g.Restore(saved);
+            if(ok==Ok)return;
+        }
+    }
+    // 直接用 Cargo 构建的无资源调试版仍能显示同步标识。
     RectF r(x,y,size,size);
     LinearGradientBrush b(r,Color(0xff295cc5),Color(0xff077f89),42.0f);
     GraphicsPath p;roundPath(p,r,size*.28f);g.FillPath(&b,&p);
     arrows(g,x+size*.22f,y+size*.22f,size*.56f,white);
 }
 HICON makeIcon(int d){
+    if(auto installed=LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(101),IMAGE_ICON,d,d,LR_DEFAULTCOLOR))
+        return static_cast<HICON>(installed);
     Bitmap bm(d,d,PixelFormat32bppARGB);
     {Graphics g(&bm);configure(g,1);g.Clear(Color(0x00000000));logo(g,0,0,float(d));}
     HICON icon{};bm.GetHICON(&icon);return icon;
@@ -161,10 +179,14 @@ void button(Graphics& g,const State& s,int id,bool pressed,bool focus){
     float w=float(m.w),h=float(m.h);
     if(id==upgrades){
         g.Clear(Color(paper));
-        const auto label=s.diagnostic?L"独立版":s.staged()?L"重启更新":s.checking()?L"更新中":s.checkFailed()?L"查看更新":L"更新";
+        const auto label=s.diagnostic?L"独立版":L"关于";
         const DWORD fg=s.staged()?0xff00645a:0xff315b86;
         box(g,{1,1,w-2,h-2},16,pressed?0xffccddef:s.staged()?0xffd1f2e7:0xffe3edf8);
-        text(g,L"v"+s.version+L"   ·   "+label+(s.diagnostic?L"":L"  ▾"),{0,0,w,h},13,fg,true,true);
+        text(g,L"v"+s.version+L"   ·   "+label,{0,0,w,h},13,fg,true,true);
+        if(s.staged()||s.checking()||s.checkFailed()){
+            SolidBrush status{Color(s.staged()?0xff007f74:s.checking()?0xff2358b6:0xffaf6000)};
+            g.FillEllipse(&status,w-19,15.0f,7.0f,7.0f);
+        }
     }else if(id==networks){
         g.Clear(Color(0xff164968));
         box(g,{1,1,w-2,h-2},10,pressed?0xff154264:0xff24607b,active?0xff6a99b1:0xff416e88);
