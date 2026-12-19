@@ -1,0 +1,59 @@
+[package]
+name = "nekoclip-standalone"
+version = "0.9.4"
+edition = "2024"
+license = "GPL-2.0-only"
+publish = false
+
+[lib]
+name = "nekoclip_core"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "nekoclip-desktop"
+path = "src/desktop_main.rs"
+test = false
+bench = false
+
+[[bin]]
+test = false
+bench = false
+name = "nekoclip"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "=1.0.157"
+idevice = { version = "=0.1.68", default-features = false, features = [
+    "ring", "usbmuxd", "core_device_proxy", "core_device", "rsd", "tunnel_tcp_stack",
+    "notification_proxy", "remote_pairing", "cryptexd", "mobile_image_mounter"
+] }
+mdns-sd = { version = "0.19", default-features = false, features = ["async"] }
+if-addrs = "=0.15.0"
+plist = "=1.10.5"
+tokio = { version = "=1.54.2", features = ["net", "rt", "macros", "time", "sync", "io-util"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+sha2 = "=0.10.9"
+zeroize = "=1.9.2"
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_Storage_FileSystem",
+    "Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_Security_Cryptography", "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader",
+    "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
+    "Win32_System_SystemInformation", "Win32_System_Com", "Win32_System_Memory", "Win32_System_DataExchange", "Win32_System_StationsAndDesktops", "Win32_System_RemoteDesktop"
+] }
+
+[build-dependencies]
+cc = "=1.14.0"
+
+[dev-dependencies]
+tokio = { version = "=1.54.2", features = ["test-util","io-util"] }
+
+[patch.crates-io]
+idevice = { path = "../.tools/wifi-verified/idevice-0.1.68" }
+
+[profile.release]
+strip = "symbols"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1

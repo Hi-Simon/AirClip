@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//! 只有当前许可、设备与映像状态均匹配后才在已建立的隧道中打开剪贴板。
+use crate::{
+    Fault, Result, board,
+    device::State,
+    endpoint::{self, Connected},
+    media::{self, Offer},
+    pixels::Bytes,
+    session::{self, Config, Host, Phone, Signals, Snapshot},
+};
+use idevice::{
+    RsdService,
+    core_device::{DataInclusionPolicy as Policy, GENERAL_PASTEBOARD},
+};
+use std::time::Duration;
+use tokio::{sync::mpsc, time::Instant};
+
+pub struct Direct {
+    session: Connected,
+    board: board::Board,
+    notices: mpsc::Receiver<()>,
+    limit: usize,
+    text: Option<crate::rich::Offer>,
+    picture: Option<Offer>,
+    files: Option<crate::document::Batch>,
+    confirming_files: bool,
+    skipped: Option<crate::rich::Skipped>,
+    network_due: Instant,
+}
+impl Direct {
+    async fn new(mut s: Connected, limit: usize) -> Result<Self> {
+        if s.state().await.map_err(|_| Fault::ImageFailed)? != State::TrialVersion
+            || !s.mounted().await.map_err(|_| Fault::ImageFailed)?
+        {
+            return Err(Fault::ClipboardMissing);
+        }
+        let capability = s
+            .rsd
+            .services
+            .get(board::Board::rsd_service_name().as_ref());
+        if !capability.is_some_and(|entry| {
+            entry.uses_remote_xpc
+                && entry.features.as_ref().is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|v| v == "com.apple.coredevice.feature.pasteboard")
+                })
+        }) {
+            return Err(Fault::ClipboardMissing);
+        }
+        if !endpoint::unlocked(&mut s.lock).await? {
+            return Err(Fault::Locked);
+        }
+        s.link.scope.current()?;
+        let board = board::Board::connect_rsd(&mut s.net, &mut s.rsd)
+            .await
+            .map_err(|_| Fault::ClipboardOpen)?;
+        let notices = board::subscribe(&mut s.net, &mut s.rsd).await;
+        Ok(Self {
+            session: s,
+            board,
+            notices,
+            limit,
+            text: None,
+            picture: None,
+            files: None,
+            confirming_files: false,
+            skipped: None,
+            network_due: Instant::now(),
+        })
+    }
+}
+impl Phone for Direct {
+    async fn unlocked(&mut self) -> Result<bool> {
+        if Instant::now() >= self.network_due {
+            self.session.link.scope.current()?;
+            self.network_due = Instant::now() + Duration::from_secs(3);
+        }
+        endpoint::unlocked(&mut self.session.lock).await
+    }
+    async fn read(&mut self, limit: Option<usize>) -> Result<Snapshot> {
+        self.skipped = None;
+        if limit.is_some() {
+            self.session.link.scope.current()?;
+            self.text = None;
+            self.picture = None;
+            self.files = None;
+            // 只对已经明确确认的小型纯文本取内嵌快照，其余走带版本核对的按需通道。
+            return board::pull(&mut self.board, limit.map(|n| n.min(16384)), self.limit).await;
+        }
+        // 空闲沿用原来同一次 AllPromised 请求，仅辨认格式和声明长度。
+        let meta = self
+            .board
+            .get_with_policy(GENERAL_PASTEBOARD, Policy::AllPromised)
+            .await
+            .map_err(|_| Fault::Disconnected)?;
+        let accepted = crate::rich::inspect(&meta);
+        self.text = accepted.filter(|o| o.delay());
+        self.picture = media::inspect(&meta);
+        let confirm = std::mem::take(&mut self.confirming_files);
+        self.files = if crate::gate::plan().files {
+            if confirm {
+                crate::document::batch_for(&meta, true)
+            } else {
+                crate::document::batch(&meta)
+            }
+        } else {
+            None
+        };
+        if accepted.is_none() && self.picture.is_none() && self.files.is_none() {
+            self.skipped = crate::rich::skipped_note(&meta);
+        }
+        let mut snapshot = board::unpack(meta, None, self.limit)?;
+        snapshot.candidate = accepted.is_some() && (snapshot.candidate || self.text.is_some());
+        Ok(snapshot)
+    }
+    async fn write(&mut self, text: &str) -> Result<()> {
+        self.session.link.scope.current()?;
+        self.board
+            .set_text(text, GENERAL_PASTEBOARD)
+            .await
+            .map_err(|_| Fault::Disconnected)?;
+
+        Ok(())
+    }
+    async fn write_formatted(&mut self, data: &crate::rich::Text) -> Result<bool> {
+        if data.html.is_none() && data.rtf.is_none() && data.plain.len() <= 16384 {
+            return self.write(&data.plain).await.map(|_| true);
+        }
+        let mut src = crate::wire::Memory(data.parts().collect());
+        Ok(
+            crate::wire::provide(&mut self.session, &mut src, crate::bridge::local_unchanged)
+                .await
+                .is_some(),
+        )
+    }
+    async fn write_requested(&mut self, data: crate::outgoing::Selection) -> bool {
+        crate::wire::provide(
+            &mut self.session,
+            &mut data.open(),
+            crate::bridge::local_unchanged,
+        )
+        .await
+        .is_some()
+    }
+    fn supports_images(&self) -> bool {
+        true
+    }
+    fn skipped_note(&self) -> Option<&crate::rich::Skipped> {
+        self.skipped.as_ref()
+    }
+    fn text_offer(&self) -> Option<crate::rich::Offer> {
+        self.text
+    }
+    async fn fetch_text(
+        &mut self,
+        c: crate::rich::Choice,
+        live: impl Fn() -> bool,
+    ) -> Option<Bytes> {
+        if self.text != Some(c.offer) || !live() {
+            return None;
+        }
+        let ok = || live();
+        if !ok() {
+            return None;
+        }
+        let Some(data) =
+            crate::wire::load(&mut self.session, 0, c.source.uti, c.source.size, ok).await
+        else {
+            if ok() {
+                crate::ipc::status("未能从 iPhone 取回文字 · 请保持解锁后重试", "warn", "pause");
+            }
+            return None;
+        };
+        if !ok() {
+            return None;
+        }
+        let prepared = crate::rich::prepare(c, data);
+        if prepared.is_none() && ok() {
+            crate::ipc::status("文字编码或样式不受支持 · 可试纯文本粘贴", "warn", "pause");
+        }
+        prepared
+    }
+    fn offer(&self) -> Option<Offer> {
+        self.picture
+    }
+    async fn fetch(&mut self, offer: Offer) -> Result<Option<Bytes>> {
+        if self.picture != Some(offer) {
+            return Ok(None);
+        }
+        self.session.link.scope.current()?;
+        // 所有图片都只在 Windows 索取时取一种表示。不会下载照片附带的其他数据。
+        let read = crate::wire::load(
+            &mut self.session,
+            0,
+            offer.format.uti(),
+            offer.size,
+            crate::bridge::can_render,
+        );
+        Ok(tokio::time::timeout(crate::demand::WAIT, read)
+            .await
+            .unwrap_or(None))
+    }
+    fn files(&self) -> Option<crate::document::Batch> {
+        self.files.clone()
+    }
+    async fn fetch_file(
+        &mut self,
+        index: usize,
+        doc: &crate::document::Batch,
+        t: &mut crate::file_link::Ticket,
+    ) -> Option<()> {
+        if self.files.as_ref() != Some(doc) || !t.live() {
+            return None;
+        }
+        let entry = doc.files.get(index)?;
+        crate::wire::download(
+            &mut self.session,
+            index,
+            entry.uti()?,
+            entry.size,
+            crate::bridge::document_allowed,
+            t,
+        )
+        .await
+    }
+    async fn put_files(&mut self, files: &mut crate::file_link::Copied) -> bool {
+        let ok = crate::wire::provide(&mut self.session, files, crate::bridge::files_unchanged)
+            .await
+            .is_some();
+        self.confirming_files = true;
+        ok
+    }
+    async fn provide_picture(&mut self, version: u32) -> Result<Option<usize>> {
+        let mut pic = PendingPicture {
+            version,
+            body: None,
+        };
+        let ok =
+            crate::wire::provide(&mut self.session, &mut pic, crate::bridge::local_unchanged).await;
+        Ok(ok.and_then(|_| pic.body.map(|v| v.len())))
+    }
+    async fn changed(&mut self) {
+        if self.notices.recv().await.is_none() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+use crate::body::{Part, Source};
+// 此结构创建时不读取 WIC 像素，也不获取 HGLOBAL。手机请求后才有临时正文。
+struct PendingPicture {
+    version: u32,
+    body: Option<Bytes>,
+}
+impl Source for PendingPicture {
+    fn parts(&self) -> Vec<Part> {
+        vec![Part {
+            index: 0,
+            uti: "public.png",
+            size: 0,
+        }]
+    }
+    fn declared(&self, _: Part) -> Option<usize> {
+        None
+    }
+    fn length(&self, _: Part) -> Option<usize> {
+        Some(self.body.as_ref()?.len())
+    }
+    async fn start(&mut self, _: Part) -> Option<()> {
+        self.body = Some(crate::bridge::picture_bytes(self.version)?);
+        Some(())
+    }
+    async fn read(&mut self, _: Part, at: usize, buf: &mut [u8]) -> Option<()> {
+        buf.copy_from_slice(self.body.as_ref()?.get(at..at + buf.len())?);
+        Some(())
+    }
+}
+// 与内存协议回放共用同一个取图入口，实际会话的身份及链路检查仍在 Direct 内执行。
+#[cfg(test)]
+pub(crate) async fn fetch_image<T: idevice::ReadWrite>(
+    board: &mut idevice::core_device::PasteboardServiceClient<T>,
+    offer: Offer,
+) -> Result<Option<Bytes>> {
+    if offer.format == media::Format::NotesPng {
+        return Ok(None);
+    }
+    // 使用带阈值快照，避免 RESOLVE 在对端内容更换后无界下载新版本。
+    let threshold = offer
+        .size
+        .unwrap_or(crate::resource::DATA)
+        .min(crate::resource::DATA)
+        + 1;
+    let s = board
+        .get_with_policy(GENERAL_PASTEBOARD, Policy::Threshold(threshold as i64))
+        .await
+        .map_err(|_| Fault::Disconnected)?;
+    Ok(media::image_from(s, offer))
+}
+pub async fn run(s: Connected, config: Config, host: Host, state: &Signals) -> Result<()> {
+    let mut phone = tokio::time::timeout(Duration::from_secs(18), Direct::new(s, config.limit))
+        .await
+        .map_err(|_| Fault::Expired)??;
+    session::run(&mut phone, state, config, host).await
+}

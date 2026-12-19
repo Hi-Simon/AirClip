@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// 从项目内 2026-12-17 的合成流实验提取 OLE 接口。描述、查询、克隆不会主动索取正文。
+#pragma once
+namespace nc {
+using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::RuntimeClass;
+using Microsoft::WRL::RuntimeClassFlags;
+using Microsoft::WRL::ClassicCom;
+
+// 所有方法在建立剪贴板的 STA 中执行。即使消费方保留 IStream，也不能在撤销后使用旧的管道。
+struct Grant{
+    Channel* link{};
+    std::vector<std::weak_ptr<Content>> cached;
+    void revoke(){
+        link=nullptr;
+        for(auto& entry:cached)if(auto p=entry.lock())p->erase();
+    }
+    bool live()const{return link && link->live();}
+    bool fill(DWORD index,std::shared_ptr<Content>& data){
+        if(!live()||index>=cached.size())return false;
+        if(!data)data=cached[index].lock();
+        if(data)return data->verified;
+        try{data=std::make_shared<Content>();}catch(...){return false;}
+        if(!link->fetch(index,*data)){data.reset();link->failed();return false;}
+        cached[index]=data;
+        return data->verified && live();
+    }
+};
+class VirtualStream final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IStream> {
+    ULONGLONG pos=0;
+public:
+    DWORD index=0;
+private:
+    std::shared_ptr<Content> data;
+    bool length(ULONGLONG& size){
+        if(!permit->live())return false;
+        const auto n=permit->link->files[index].size;
+        if(n!=MAXDWORD){size=n;return true;}
+        // 长度未知时，Stat / 从末尾 Seek 本身就需要知道真实的流长度。
+        if(!permit->fill(index,data))return false;
+        size=data->size;return true;
+    }
+public:
+    std::shared_ptr<Grant> permit;
+    HRESULT STDMETHODCALLTYPE Read(void* target,ULONG size,ULONG* got) override {
+        if(got)*got=0;
+        if(!size)return permit->live()?S_OK:STG_E_REVERTED;
+        if(!permit->link)return STG_E_REVERTED;
+        if(!target)return STG_E_INVALIDPOINTER;
+        if(!permit->fill(index,data)||pos>data->size)return STG_E_READFAULT;
+        ULONG n=std::min(size,static_cast<ULONG>(data->size-pos));
+        if(n&&!data->read(static_cast<DWORD>(pos),static_cast<BYTE*>(target),n))return STG_E_READFAULT;
+        pos+=n;
+        if(got)*got=n;
+        return n==size?S_OK:S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER step,DWORD from,ULARGE_INTEGER* now) override {
+        if(!permit->live())return STG_E_REVERTED;
+        if(from>STREAM_SEEK_END)return STG_E_INVALIDFUNCTION;
+        ULONGLONG size=0;
+        if((from==STREAM_SEEK_END||step.QuadPart>0)&&!length(size))return STG_E_READFAULT;
+        LONGLONG base=static_cast<LONGLONG>(from==STREAM_SEEK_END?size:(from==STREAM_SEEK_CUR?pos:0));
+        if(step.QuadPart < -base ||
+           (step.QuadPart>0 && step.QuadPart>static_cast<LONGLONG>(size)-base))return STG_E_INVALIDFUNCTION;
+        pos=static_cast<ULONGLONG>(base+step.QuadPart);
+        if(now)now->QuadPart=pos;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG* stat,DWORD) override {
+        if(!stat)return E_POINTER;
+        *stat={};stat->type=STGTY_STREAM;
+        return length(stat->cbSize.QuadPart)?S_OK:STG_E_READFAULT;
+    }
+    HRESULT STDMETHODCALLTYPE Write(const void*,ULONG,ULONG*) override{return STG_E_ACCESSDENIED;}
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override{return STG_E_ACCESSDENIED;}
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream* dest,ULARGE_INTEGER total,ULARGE_INTEGER* consumed,ULARGE_INTEGER* produced) override{
+        if(consumed)*consumed={};
+        if(produced)*produced={};
+        if(!dest||dest==static_cast<IStream*>(this))return STG_E_INVALIDPOINTER;
+        if(!permit->live())return STG_E_REVERTED;
+        BYTE tmp[65536]{}; ULONGLONG sent=0;
+        while(sent<total.QuadPart){
+            ULONG n=0,wrote=0;
+            ULONG ask=static_cast<ULONG>(std::min<ULONGLONG>(sizeof(tmp),total.QuadPart-sent));
+            auto rc=Read(tmp,ask,&n);
+            if(consumed)consumed->QuadPart+=n;
+            if(FAILED(rc))return rc;
+            if(!n)return S_FALSE;
+            rc=dest->Write(tmp,n,&wrote);
+            SecureZeroMemory(tmp,n);
+            if(produced)produced->QuadPart+=wrote;
+            if(FAILED(rc))return rc;
+            if(wrote!=n)return STG_E_MEDIUMFULL;
+            sent+=n;
+            if(n!=ask)return S_FALSE;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD) override{return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE Revert() override{return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER,ULARGE_INTEGER,DWORD) override{return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER,ULARGE_INTEGER,DWORD) override{return E_NOTIMPL;}
+    // Shell 在 GetData 时可索取流的副本。位置相互独立，权限撤回必须共享。
+    HRESULT STDMETHODCALLTYPE Clone(IStream** copy) override{
+        if(!copy)return E_POINTER;
+        *copy=nullptr;
+        if(!permit->live())return STG_E_REVERTED;
+        auto next=Microsoft::WRL::Make<VirtualStream>();
+        if(!next)return E_OUTOFMEMORY;
+        next->permit=permit;
+        next->data=data;
+        next->pos=pos;next->index=index;
+        *copy=next.Detach();
+        return S_OK;
+    }
+};
+
+HRESULT block(STGMEDIUM* out, const void* source, SIZE_T n) {
+    HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,n);
+    if(!h)return E_OUTOFMEMORY;
+    void* ptr=GlobalLock(h);
+    if(!ptr){GlobalFree(h);return E_OUTOFMEMORY;}
+    memcpy(ptr,source,n); GlobalUnlock(h);
+    out->tymed=TYMED_HGLOBAL; out->hGlobal=h;
+    return S_OK;
+}
+struct Source final:RuntimeClass<RuntimeClassFlags<ClassicCom>,IDataObject>{
+    std::shared_ptr<Grant> permit;
+    ULONGLONG nonce=0;
+    FORMATETC f[7]{};
+    bool init(Channel& channel){
+        if(channel.files.empty()||channel.files.size()>maxItems)return false;
+        try{permit=std::make_shared<Grant>();permit->cached.resize(channel.files.size());}catch(...){return false;}
+        permit->link=&channel;
+        if(!BCRYPT_SUCCESS(BCryptGenRandom(nullptr,reinterpret_cast<PUCHAR>(&nonce),sizeof(nonce),BCRYPT_USE_SYSTEM_PREFERRED_RNG)))return false;
+        const wchar_t* names[]={CFSTR_FILEDESCRIPTORW,CFSTR_FILECONTENTS,
+            L"ExcludeClipboardContentFromMonitorProcessing",L"CanIncludeInClipboardHistory",
+            L"CanUploadToCloudClipboard",L"Preferred DropEffect",marker};
+        for(int i=0;i<7;i++){
+            auto format=(CLIPFORMAT)RegisterClipboardFormatW(names[i]);
+            if(!format)return false;
+            f[i]={format,nullptr,DVASPECT_CONTENT,i==1?0:-1,static_cast<DWORD>(i==1?TYMED_ISTREAM:TYMED_HGLOBAL)};
+        }
+        return true;
+    }
+    HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* a) override{
+        if(!a)return E_INVALIDARG;
+        if(!permit || !permit->link)return STG_E_REVERTED;
+        if(a->dwAspect!=DVASPECT_CONTENT)return DV_E_DVASPECT;
+        for(auto& entry:f)if(a->cfFormat==entry.cfFormat){
+            if(a->lindex!=-1 && (entry.cfFormat!=f[1].cfFormat || a->lindex<0 ||
+                static_cast<size_t>(a->lindex)>=permit->link->files.size()))return DV_E_LINDEX;
+            return (a->tymed&entry.tymed)?S_OK:DV_E_TYMED;
+        }
+        return DV_E_FORMATETC;
+    }
+    HRESULT STDMETHODCALLTYPE GetData(FORMATETC* a,STGMEDIUM* out) override{
+        if(!out)return E_POINTER; *out={};
+        auto hr=QueryGetData(a);
+        if(FAILED(hr))return hr;
+        if(a->cfFormat==f[0].cfFormat){
+            const auto& files=permit->link->files;
+            auto length=offsetof(FILEGROUPDESCRIPTORW,fgd)+files.size()*sizeof(FILEDESCRIPTORW);
+            std::unique_ptr<BYTE[]> buffer(new(std::nothrow) BYTE[length]());
+            if(!buffer)return E_OUTOFMEMORY;
+            auto g=reinterpret_cast<FILEGROUPDESCRIPTORW*>(buffer.get());
+            g->cItems=static_cast<UINT>(files.size());
+            for(UINT i=0;i<g->cItems;++i){
+                auto& d=g->fgd[i];auto file=files[i];
+                if(!file.valid())return DV_E_FORMATETC;
+                d.dwFlags=static_cast<DWORD>(FD_ATTRIBUTES|FD_UNICODE);
+                d.dwFileAttributes=FILE_ATTRIBUTE_NORMAL;
+                if(file.size!=MAXDWORD){d.dwFlags|=FD_FILESIZE;d.nFileSizeLow=file.size;}
+                auto ext=kinds[file.kind-1].ext;
+                if(files.size()>1)swprintf_s(d.cFileName,L"NekoClip-%016llX-%03u.%s",nonce,i+1,ext);
+                else swprintf_s(d.cFileName,L"NekoClip-%016llX.%s",nonce,ext);
+            }
+            return block(out,buffer.get(),length);
+        }
+        if(a->cfFormat==f[1].cfFormat){
+            if(!permit->live())return STG_E_REVERTED;
+            auto stream=Microsoft::WRL::Make<VirtualStream>();
+            if(!stream)return E_OUTOFMEMORY;
+            stream->permit=permit;
+            stream->index=static_cast<DWORD>(a->lindex<0?0:a->lindex);
+            out->pstm=stream.Detach();
+            out->tymed=TYMED_ISTREAM;
+            return S_OK;
+        }
+        DWORD flag=(a->cfFormat==f[2].cfFormat||a->cfFormat==f[5].cfFormat||a->cfFormat==f[6].cfFormat)?1:0;
+        return block(out,&flag,sizeof(flag));
+    }
+    HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD direction,IEnumFORMATETC** result)override{
+        if(direction!=DATADIR_GET)return E_NOTIMPL;
+        return SHCreateStdEnumFmtEtc(7,f,result);
+    }
+    HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*,STGMEDIUM*)override{return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC*,FORMATETC* out)override{if(out)out->ptd=nullptr;return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE SetData(FORMATETC*,STGMEDIUM*,BOOL)override{return E_NOTIMPL;}
+    HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC*,DWORD,IAdviseSink*,DWORD*)override{return OLE_E_ADVISENOTSUPPORTED;}
+    HRESULT STDMETHODCALLTYPE DUnadvise(DWORD)override{return OLE_E_ADVISENOTSUPPORTED;}
+    HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA**)override{return OLE_E_ADVISENOTSUPPORTED;}
+};
+}

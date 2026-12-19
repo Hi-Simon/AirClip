@@ -1,0 +1,62 @@
+{
+  "api": 3,
+  "id": "local.simon.nekoclip",
+  "name": {
+    "zh": "NekoClip 无线剪贴板",
+    "en": "NekoClip"
+  },
+  "description": {
+    "zh": "双向同步文字、HTML、RTF、图片及常用文件。文件需同版 NekoClipFiles。需要 iOS 开发者模式与已配对的 iPhone。"
+  },
+  "version": "0.9.4",
+  "minNekodrop": "3.2.0",
+  "category": "integration",
+  "kind": "integration",
+  "entry": {
+    "type": "exe",
+    "program": "nekoclip.exe",
+    "args": []
+  },
+  "permissions": [
+    "lan",
+    "internet",
+    "network-events",
+    "clipboard-read",
+    "clipboard",
+    "ui-bar"
+  ],
+  "capabilities": [
+    "dynamic-network",
+    "radio-yield"
+  ],
+  "firewall": [
+    "tcp:51746",
+    "udp:5353"
+  ],
+  "settings": [
+    {
+      "key": "paired_content",
+      "type": "switch",
+      "label": {
+        "zh": "配对并同步",
+        "en": "配对并同步"
+      },
+      "default": false,
+      "hint": {
+        "zh": "仅在可信局域网开启。首次在 iPhone 设置 → 开发者 → 配对的电脑中选择 NekoClip (Windows)。授权开发配对，按需向 Apple 发送设备签名信息并加载临时开发者映像。两端解锁时持续同步文字、富文本和图片，替换剪贴板，未标私密的内容也可能传输。未粘贴也可能预取，超出系统或格式能力时跳过。关闭停止并保留配对。"
+      }
+    },
+    {
+      "key": "sync_files",
+      "type": "switch",
+      "label": {
+        "zh": "双向同步文件（需同版文件助手）",
+        "en": "双向同步文件（需同版文件助手）"
+      },
+      "default": false,
+      "hint": {
+        "zh": "另行启动同版 NekoClipFiles。开启后，在资源管理器复制本地 PDF、Office 等支持的文件，手机可能立即取得文件内容，即使未点粘贴。手机复制的受支持附件将在电脑登记，2 分钟内在资源管理器粘贴。预览也可能触发取用。只在本人设备间使用，关闭可停止。"
+      }
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.ps1 text eol=lf
+*.rs text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.inc text eol=lf
