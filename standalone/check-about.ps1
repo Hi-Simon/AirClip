@@ -1,8 +1,9 @@
 #requires -Version 7.4
 # SPDX-License-Identifier: GPL-2.0-only
-# 隐藏窗口，使用测试更新状态。不会打开外部链接、读取用户配置或连接手机。
+# 默认隐藏，-View preview 打开交互预览。所有模式均不打开外部链接、读取用户配置或连接手机。
 [CmdletBinding()]
-param([ValidateSet('test','default','ready','error','large')][string]$View='test')
+param([ValidateSet('test','home','home-large','default','ready','error','large','dpi125','dpi200','compact','preview','expanded-default','expanded-large',
+    'expanded-ready','expanded-error','expanded-compact','expanded-dpi125','expanded-dpi200')][string]$View='test')
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../scripts/env.ps1"
 . "$PSScriptRoot/release.ps1"
@@ -11,7 +12,7 @@ if(!(Get-Command cl.exe -ErrorAction SilentlyContinue)){
     & $env:NC_VSDEV -SkipAutomaticLocation -Arch amd64 -HostArch amd64 | Out-Null
 }
 $target=Join-Path $root 'target'
-$work=Join-Path $target 'about-test'
+$work=Join-Path $target $(if($env:AIRCLIP_SUPPORT_DIR){'about-page'}else{'about-page-plain'})
 foreach($path in $target,$work){
     [void][IO.Directory]::CreateDirectory($path)
     if((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw '请使用普通的测试目录。'}

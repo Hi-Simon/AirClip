@@ -125,6 +125,22 @@ $tile.CopyPixels($pixels,128*4,0)
 $ico=Get-AirClipIco $art
 $png=Get-AirClipPng (Get-AirClipBitmap $art 512)
 $ver=$desktopVersion.Split('.')
+# 仅显式指定的构建嵌入作者提供的双码。源代码分发不携带个人资源。
+$supportDefines=@()
+if($env:AIRCLIP_SUPPORT_DIR){
+    $supportDefines+=@('/d','AIRCLIP_WITH_SUPPORT=1')
+    foreach($kind in 'wechat','alipay'){
+        $asset=Get-Item -LiteralPath (Join-Path $env:AIRCLIP_SUPPORT_DIR "airclip-$kind.jpg.b64") -Force
+        if($asset.PSIsContainer -or $asset.Length -lt 4 -or $asset.Length -gt 1048576 -or
+           $asset.Attributes -band [IO.FileAttributes]::ReparsePoint){throw '请使用常规的双码资源文件。'}
+        $raw=[Convert]::FromBase64String([IO.File]::ReadAllText($asset.FullName))
+        if($raw.Length -lt 4 -or $raw[0] -ne 255 -or $raw[1] -ne 216 -or $raw[-2] -ne 255 -or $raw[-1] -ne 217){
+            throw '二维码资源必须是完整的 JPEG。'
+        }
+        $name='AIRCLIP_'+$kind.ToUpperInvariant()
+        $supportDefines+=@('/d',($name+'="'+$asset.FullName.Replace('\','/')+'"'))
+    }
+}
 Push-Location -LiteralPath $dest.FullName
 try{
     foreach($name in 'AirClip.ico','AirClip.png','AirClip.pbgra','desktop.res'){
@@ -136,6 +152,6 @@ try{
     [IO.File]::WriteAllBytes("$($dest.FullName)/AirClip.ico",$ico)
     [IO.File]::WriteAllBytes("$($dest.FullName)/AirClip.png",$png)
     [IO.File]::WriteAllBytes("$($dest.FullName)/AirClip.pbgra",$pixels)
-    & rc.exe /nologo /d "MAJOR=$($ver[0])" /d "MINOR=$($ver[1])" /d "PATCH=$($ver[2])" /fo desktop.res "$PSScriptRoot/desktop.rc" | Out-Host
+    & rc.exe /nologo @supportDefines /d "MAJOR=$($ver[0])" /d "MINOR=$($ver[1])" /d "PATCH=$($ver[2])" /fo desktop.res "$PSScriptRoot/desktop.rc" | Out-Host
     if($LASTEXITCODE -or !(Test-Path -LiteralPath 'desktop.res' -PathType Leaf)){throw '编译 AirClip 图标资源失败。'}
 }finally{Pop-Location}

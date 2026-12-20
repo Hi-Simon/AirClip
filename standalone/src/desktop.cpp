@@ -54,7 +54,7 @@ extern "C" void nc_update_wake() noexcept {
 struct App {
     software::Control upgrade{};
     bool restartRequested{},restartSafe{},probe{};
-    about::Window info;
+    about::Page info;
     Command command{};
     Known known{};
     login::Registry runKey;
@@ -85,6 +85,7 @@ struct App {
     }
     static constexpr DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;
     void layout(){
+        info.layout(scale);
         for(auto& item:items){
             auto btn=GetDlgItem(main,item.id);
             if(btn)MoveWindow(btn,px(item.x),px(item.y),px(item.w),px(item.h),FALSE);
@@ -117,7 +118,8 @@ struct App {
             SetWindowTextW(child,state.button(item.id));
             EnableWindow(child,state.can(item.id));
         }
-        if(IsWindowVisible(main))RedrawWindow(main,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+        // 后台同步消息只更新托盘和状态，避免每次复制都重绘关于页和二维码。
+        if(!info.active()&&IsWindowVisible(main))RedrawWindow(main,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
         if(state.tray){
             wchar_t tip[128]{};
             swprintf_s(tip,L"AirClip · %s",state.badge());
@@ -138,6 +140,7 @@ struct App {
         if(!state.tray&&!IsWindowVisible(main)&&!state.closing&&initialized)restore();
     }
     void restore(){
+        info.leave(false);
         if(!state.diagnostic)readLogin();
         ShowWindow(main,SW_RESTORE);SetForegroundWindow(main);sync(Refresh);
     }
@@ -152,7 +155,7 @@ struct App {
             if(!state.has(paused))AppendMenuW(popup,MF_STRING,retry,state.button(retry));
         }
         AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
-        if(!state.diagnostic)AppendMenuW(popup,MF_STRING,upgrades,state.staged()?L"关于 AirClip（更新已就绪）…":L"关于 AirClip…");
+        if(!state.diagnostic)AppendMenuW(popup,MF_STRING,upgrades,state.staged()?L"关于 AirClip（更新已就绪）":L"关于 AirClip");
         AppendMenuW(popup,MF_STRING,quit,L"退出");
         POINT at{};GetCursorPos(&at);
         SetForegroundWindow(main);
@@ -204,7 +207,7 @@ struct App {
     void close(){
         if(state.closing)return;
         state.closing=true;
-        info.destroy();
+        info.leave(false);
         KillTimer(main,software::timer);
         redraw();command(Quit,&route);
     }
@@ -269,19 +272,20 @@ struct App {
         }
     }
     void versions(){
-        if(state.diagnostic||state.closing||modal)return;
+        if(state.diagnostic||state.closing||state.locked||modal)return;
         software::read(state,upgrade);
-        if(!info.open(main,state,icon,smallIcon))
-            MessageBoxW(main,L"无法打开关于窗口。请重试。",title,MB_OK|MB_ICONWARNING);
+        if(!info.enter(main,state,scale)){MessageBeep(MB_ICONWARNING);return;}
+        if(!IsWindowVisible(main)||IsIconic(main))ShowWindow(main,SW_RESTORE);
+        SetForegroundWindow(main);
     }
     void updateAction(UINT id){
-        if(state.diagnostic||state.closing||state.locked||modal||!info.handle())return;
+        if(state.diagnostic||state.closing||state.locked||modal||!info.active())return;
         if(id==software::restart&&state.staged()&&!state.checking()){
             modal=true;
-            const bool yes=MessageBoxW(info.handle(),L"现在安装已验证的独立版更新吗？\n\n请先完成文件粘贴。程序会停止同步，复核临时映像后再重启。手机配对、可信网络和开关设置都会保留。",
+            const bool yes=MessageBoxW(main,L"现在安装已验证的独立版更新吗？\n\n请先完成文件粘贴。程序会停止同步，复核临时映像后再重启。手机配对、可信网络和开关设置都会保留。",
                 L"AirClip · 版本更新",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES;
             modal=false;
-            if(yes&&!state.closing&&!state.locked&&state.staged()&&info.handle()){
+            if(yes&&!state.closing&&!state.locked&&state.staged()&&info.active()){
                 restartRequested=true;
                 close();
             }
@@ -290,6 +294,21 @@ struct App {
             software::read(state,upgrade,id);
             software::schedule(main,state,id==software::toggleAuto);
             redraw();
+        }
+    }
+    void aboutAction(int id){
+        if(!info.active()||modal||!about::owns(id)||!about::available(state,id)||
+           !about::actionable(about::fields[id-about::back]))return;
+        switch(id){
+        case about::back:info.leave();break;
+        case about::supportTitle:info.setExpanded(!info.pictures().visible());break;
+        case about::automatic:updateAction(software::toggleAuto);break;
+        case about::check:updateAction(state.staged()?software::restart:software::manual);break;
+        default:
+            if(auto address=about::link(id)){
+                if(reinterpret_cast<INT_PTR>(ShellExecuteW(main,L"open",address,nullptr,nullptr,SW_SHOWNORMAL))<=32)
+                    MessageBoxW(main,L"无法打开链接，请检查默认浏览器设置。",title,MB_OK|MB_ICONWARNING);
+            }
         }
     }
     void click(int id){
@@ -333,6 +352,7 @@ struct App {
         }
     }
     void dispose(){
+        info.detached();
         inbox.window=nullptr;watch.stop();
         if(registered){WTSUnRegisterSessionNotification(main);registered=false;}
         if(state.tray)Shell_NotifyIconW(NIM_DELETE,&notify);
@@ -346,7 +366,10 @@ struct App {
         HDC copy=CreateCompatibleDC(dc);
         HBITMAP bm=CreateCompatibleBitmap(dc,r.right,r.bottom);
         HGDIOBJ old=SelectObject(copy,bm);
-        {Graphics canvas(copy);configure(canvas,scale);draw(canvas,state);}
+        {
+            Graphics canvas(copy);configure(canvas,scale);
+            if(info.active())about::backdrop(canvas,info.pictures());else draw(canvas,state);
+        }
         BitBlt(dc,0,0,r.right,r.bottom,copy,0,0,SRCCOPY);
         SelectObject(copy,old);DeleteObject(bm);DeleteDC(copy);EndPaint(main,&ps);
     }
@@ -381,6 +404,7 @@ struct App {
         case WM_PAINT:paint();return 0;
         case WM_DRAWITEM:{
             auto item=reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+            if(item&&info.drawItem(*item))return TRUE;
             if(item&&item->CtlID>=toggle&&item->CtlID<=upgrades){
                 Graphics g(item->hDC);configure(g,scale);
                 button(g,state,int(item->CtlID),item->itemState&ODS_SELECTED,(item->itemState&ODS_FOCUS)&&!(item->itemState&ODS_NOFOCUSRECT));
@@ -388,9 +412,21 @@ struct App {
             }
             break;
         }
-        case WM_COMMAND:
-            if(HIWORD(wp)==BN_CLICKED && lp && GetDlgItem(main,LOWORD(wp))==reinterpret_cast<HWND>(lp))click(LOWORD(wp));
+        case WM_COMMAND:{
+            const int id=LOWORD(wp);
+            if(modal)return 0;
+            if(id==IDCANCEL&&info.active()){info.cancel();return 0;}
+            if(HIWORD(wp)!=BN_CLICKED||!lp||GetDlgItem(main,id)!=reinterpret_cast<HWND>(lp))return 0;
+            // 隐藏的同步开关不响应旧的窗口消息。托盘命令仍走原有入口。
+            if(info.active())aboutAction(id);else click(id);
             return 0;
+        }
+        case WM_SHOWWINDOW:
+            if(!wp)info.leave(false);
+            break;
+        case WM_SIZE:
+            if(wp==SIZE_MINIMIZED)info.setExpanded(false);
+            break;
         case WM_SYSCOMMAND:
             if((wp&0xfff0)==SC_MINIMIZE&&state.tray){ShowWindow(main,SW_HIDE);return 0;}
             break;
@@ -421,9 +457,6 @@ struct App {
         case network::changed:
             network::sent=false;
             if(!state.locked)SetTimer(main,refreshTimer,320,nullptr);
-            return 0;
-        case about::perform:
-            if(lp&&info.handle()==reinterpret_cast<HWND>(lp))updateAction(static_cast<UINT>(wp));
             return 0;
         case software::wake:
             if(!state.closing&&!state.diagnostic){
@@ -498,9 +531,9 @@ struct App {
         }
         MSG m{};
         while(GetMessageW(&m,nullptr,0,0)>0){
-            if(info.route(m))continue;
+            if(!modal&&info.route(m))continue;
             if(m.message==WM_KEYDOWN&&m.wParam==VK_ESCAPE){
-                if(state.tray)ShowWindow(main,SW_HIDE);continue;
+                if(state.tray&&!(m.lParam&(1L<<30)))ShowWindow(main,SW_HIDE);continue;
             }
             if(!IsDialogMessageW(main,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
         }

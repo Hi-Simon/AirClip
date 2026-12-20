@@ -46,6 +46,7 @@ fn main() {
         "src/desktop/login.h",
         "src/desktop/update.h",
         "src/desktop/about.h",
+        "src/desktop/support.h",
         "src/panel.h",
         "helper/provider.h",
         "helper/transfer.h",
@@ -67,7 +68,7 @@ fn main() {
         .compile("nc_desktop");
     for lib in [
         "gdiplus", "shell32", "user32", "advapi32", "gdi32", "bcrypt", "userenv", "wtsapi32",
-        "iphlpapi", "dwmapi", "oleaut32",
+        "iphlpapi", "dwmapi", "oleaut32", "crypt32",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }

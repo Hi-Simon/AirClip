@@ -1,6 +1,6 @@
 [package]
 name = "nekoclip-standalone"
-version = "0.9.9"
+version = "0.9.10"
 edition = "2024"
 license = "GPL-2.0-only"
 publish = false
@@ -60,7 +60,8 @@ idevice = { path = "../.tools/wifi-verified-v2/idevice-0.1.68" }
 [profile.release]
 strip = "symbols"
 opt-level = "s"
-lto = "thin"
+# 全程序链接优化让内置的双码和程序合计保持在发行体积预算内。
+lto = "fat"
 codegen-units = 1
 
 [profile.release.package.png]

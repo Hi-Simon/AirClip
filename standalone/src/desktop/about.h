@@ -1,39 +1,55 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-// 仅在打开时创建。复用主窗口的线程、图标、绘图和更新状态。
+#include "support.h"
+
+// 关于页只创建主窗口的子控件。坐标、DPI 和返回导航均由同一个主窗口管理。
 namespace about {
 using namespace panel;
-constexpr UINT perform=WM_APP+35;
-constexpr wchar_t className[]=L"AirClip.Desktop.About.v1";
-constexpr int pageWidth=484,pageHeight=518;
-enum Id:int {product=501,version,subtitle,author,updateTitle,status,check,automatic,
-    resources,project,history,feedback,privacy,support,star,copyrightLine,license,notices};
+enum Id:int {back=501,product,version,subtitle,author,updateTitle,status,check,automatic,
+    supportTitle,star,resources,project,history,feedback,privacy,copyrightLine,license,notices,wechat,alipay};
 struct Field {int id,x,y,w,h; const wchar_t* name; bool action=false;};
 constexpr Field fields[]={
-    {product,88,16,100,35,L"AirClip"},
-    {version,190,19,102,30,L""},
-    {subtitle,89,52,216,22,L"无线剪贴板  ·  Windows x64"},
-    {author,309,22,153,44,L"作者  @Hi-Simon",true},
-    {updateTitle,41,100,241,26,L"版本更新"},
-    {status,41,127,268,42,L""},
-    {check,320,110,123,41,L"检查更新",true},
-    {automatic,37,177,410,45,L"自动检查并下载更新",true},
-    {resources,24,236,410,28,L"帮助与开源"},
-    {project,31,272,207,45,L"项目主页",true},
-    {history,246,272,207,45,L"更新日志",true},
-    {feedback,31,319,207,45,L"问题反馈",true},
-    {privacy,246,319,207,45,L"隐私与权限",true},
-    {support,30,390,290,68,L"支持作者，查看 GitHub Sponsors",true},
-    {star,326,402,117,43,L"为项目点 Star",true},
-    {copyrightLine,24,476,180,34,L"© 2026 Hi-Simon"},
-    {license,212,475,123,36,L"GPL-2.0-only",true},
-    {notices,338,475,124,36,L"第三方许可",true}
+    {back,22,13,41,41,L"返回同步面板",true},
+    {product,75,6,144,32,L"关于 AirClip"},
+    {version,221,9,77,27,L""},
+    {subtitle,76,39,222,21,L"无线剪贴板  ·  Windows x64"},
+    {author,305,12,157,42,L"作者  @Hi-Simon",true},
+    {updateTitle,41,75,238,24,L"版本更新"},
+    {status,41,99,268,40,L""},
+    {check,320,86,123,41,L"检查更新",true},
+    {automatic,37,143,410,45,L"自动检查并下载更新",true},
+    {supportTitle,22,201,316,42,L"支持作者",true},
+    {star,348,201,114,42,L"为项目点 Star",true},
+    {resources,24,251,422,32,L"帮助与开源"},
+    {project,30,294,424,51,L"项目主页",true},
+    {history,30,348,424,51,L"更新日志",true},
+    {feedback,30,402,424,51,L"问题反馈",true},
+    {privacy,30,456,424,51,L"隐私与权限",true},
+    {copyrightLine,24,522,180,34,L"© 2026 Hi-Simon"},
+    {license,212,521,123,36,L"GPL-2.0-only",true},
+    {notices,338,521,124,36,L"第三方许可",true},
+    {wechat,22,251,214,234,L"微信收款二维码"},
+    {alipay,248,251,214,234,L"支付宝收款二维码"}
 };
-static_assert(sizeof(fields)/sizeof(fields[0])==notices-product+1);
+static_assert(sizeof(fields)/sizeof(fields[0])==alipay-back+1);
+inline bool owns(UINT id){return id>=back&&id<=alipay;}
+inline bool shown(const Field& f,const support_ui::Codes& codes){
+    if(f.id==resources)return !codes.visible();
+    return f.id<wechat||codes.visible();
+}
+inline bool actionable(const Field& f){
+    return f.action&&(f.id!=supportTitle||support_ui::Codes::bundled());
+}
+inline Field placed(Field f,const support_ui::Codes& codes){
+    // 展开后链接仍可用。只改变下面的排版，入口、页脚和窗口位置保持不变。
+    if(codes.visible()&&f.id>=project&&f.id<=privacy){
+        f.x=24+(f.id-project)*110;f.y=488;f.w=106;f.h=31;
+    }
+    return f;
+}
 inline const wchar_t* link(int id){
-    // 仅使用固定 HTTPS 地址。赞助页面未公开时 GitHub 将访客带回作者主页。
+    // 仅明确点击的外链使用固定 HTTPS 地址。
     switch(id){
-    case support:return L"https://github.com/sponsors/Hi-Simon";
     case author:return L"https://github.com/Hi-Simon";
     case star:case project:return L"https://github.com/Hi-Simon/AirClip";
     case history:return L"https://github.com/Hi-Simon/AirClip/releases";
@@ -45,7 +61,7 @@ inline const wchar_t* link(int id){
     }
 }
 inline bool available(const State& s,int id){
-    return !s.closing&&!s.diagnostic&&!s.locked&&(id!=check||!s.checking());
+    return id==back||(!s.closing&&!s.diagnostic&&!s.locked&&(id!=check||!s.checking()));
 }
 inline const wchar_t* label(const State& s,int id){
     if(id==check)return s.checking()?L"请稍候…":s.staged()?L"重启安装":s.checkFailed()?L"重新检查":L"检查更新";
@@ -76,16 +92,18 @@ inline void symbol(Graphics& g,int id,DWORD color){
     }
     }
 }
-constexpr DWORD supportBg=0xffe6effe;
-inline void backdrop(Graphics& g){
-    g.Clear(Color(paper));logo(g,23,19,52);
-    box(g,{22,88,440,140},16,white,0xffdee6f0);
-    box(g,{22,268,440,100},16,white,0xffdee6f0);
-    box(g,{22,382,440,84},16,supportBg,0xffcfdff4);
+inline void backdrop(Graphics& g,const support_ui::Codes& codes){
+    g.Clear(Color(paper));
+    box(g,{22,68,440,124},16,white,0xffdee6f0);
     Pen line(Color(0xffe3eaf2));
-    g.DrawLine(&line,42,174,442,174);g.DrawLine(&line,42,318,442,318);g.DrawLine(&line,242,280,242,356);
+    g.DrawLine(&line,42,141,442,141);
+    if(!codes.visible()){
+        box(g,{22,288,440,225},16,white,0xffdee6f0);
+        for(int y:{346,400,454})g.DrawLine(&line,43,y,441,y);
+    }
 }
-inline void paintField(Graphics& g,const State& s,const Field& f,const std::wstring& content,UINT flags){
+inline void paintField(Graphics& g,const State& s,const Field& f,const std::wstring& content,UINT flags,
+                       const support_ui::Codes& codes){
     const auto w=static_cast<float>(f.w),h=static_cast<float>(f.h);
     const auto id=f.id;
     const bool active=!(flags&ODS_DISABLED),down=(flags&ODS_SELECTED)!=0;
@@ -93,11 +111,18 @@ inline void paintField(Graphics& g,const State& s,const Field& f,const std::wstr
     const DWORD fg=active?ink:dim;
     const bool card=id>=updateTitle&&id<=automatic;
     const bool resource=id>=project&&id<=privacy;
-    g.Clear(Color(card||resource?white:id==support||id==star?supportBg:paper));
+    g.Clear(Color(card||(resource&&!codes.visible())?white:paper));
     const RectF area(0,0,w,h);
-    if(id==product)text(g,content,area,25,ink,true);
+    if(id==back){
+        box(g,{1,1,w-2,h-2},12,down?0xffd4e2fa:white,0xffdce5ef);
+        Pen arrow(Color(blue),2.0f);
+        arrow.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+        arrow.SetLineJoin(LineJoinRound);
+        PointF shape[]={{20,13},{12,21},{20,29}};
+        g.DrawLines(&arrow,shape,3);g.DrawLine(&arrow,13,21,29,21);
+    }else if(id==product)text(g,content,area,20,ink,true);
     else if(id==version){
-        box(g,{0,3,w,24},12,0xffdcefef);
+        box(g,{0,2,w,23},11,0xffdcefef);
         text(g,content,area,13,0xff086660,true,true);
     }else if(id==author){
         box(g,{1,3,w-2,h-6},12,down?0xffd8e4f4:0xffe6eef9);
@@ -117,24 +142,38 @@ inline void paintField(Graphics& g,const State& s,const Field& f,const std::wstr
         box(g,{w-50,10,46,26},13,!active?0xffbdc8d5:on?(down?0xff00665d:0xff007f74):0xff95a5b9);
         SolidBrush knob{Color(white)};
         g.FillEllipse(&knob,on?w-27:w-47,13.0f,20.0f,20.0f);
+    }else if(resource&&codes.visible()){
+        if(down)box(g,{1,1,w-2,h-2},8,0xffe1eaf7);
+        text(g,content,{0,0,w-14,h},13,blue,false,true);
+        external(g,w-21,12,blue);
     }else if(resource){
         if(down)box(g,{1,2,w-2,h-4},9,0xffebf1fa);
-        symbol(g,id,blue);
+        const auto saved=g.Save();g.TranslateTransform(0,3);symbol(g,id,blue);g.Restore(saved);
         text(g,content,{41,0,w-72,h},14,fg);
-        external(g,w-25,18,blue);
-    }else if(id==support){
-        if(down)box(g,{1,2,w-2,h-4},9,0xffd9e6fd);
+        external(g,w-25,21,blue);
+    }else if(id==supportTitle){
+        const bool expanded=codes.visible();
+        if(actionable(f))box(g,{1,1,w-2,h-2},11,down?0xffdce8fc:expanded?0xffe6effe:white,0xffdce5ef);
         GraphicsPath heart;
-        heart.AddBezier(25,44,5,31,18,17,25,27);
-        heart.AddBezier(25,27,32,17,45,31,25,44);
-        SolidBrush pink{Color(0xffd44c67)};g.FillPath(&pink,&heart);
-        text(g,L"支持作者",{47,7,115,25},15,fg,true);
-        external(g,119,16,blue);
-        text(g,L"通过 GitHub Sponsors 了解赞助",{47,32,242,26},13,blue);
+        heart.AddBezier(23,29,4,17,17,4,23,14);
+        heart.AddBezier(23,14,29,4,42,17,23,29);
+        SolidBrush pink{Color(active?0xffd44c67:dim)};g.FillPath(&pink,&heart);
+        text(g,L"支持作者",{43,0,100,h},15,fg,true);
+        if(actionable(f)){
+            const bool failed=content==L"二维码暂不可用，请重试";
+            text(g,failed?L"点击重试":expanded?L"收起二维码":L"微信 · 支付宝",{w-146,0,110,h},13,blue,false,true);
+            Pen chevron(Color(blue),1.7f);
+            chevron.SetLineJoin(LineJoinRound);
+            const float center=h/2,offset=expanded?2.5f:-2.5f;
+            PointF arrow[]={{w-29,center+offset},{w-24,center-offset},{w-19,center+offset}};
+            g.DrawLines(&chevron,arrow,3);
+        }
     }else if(id==star){
-        box(g,{1,1,w-2,h-2},11,down?0xffd8e4f4:white);
-        text(g,L"去点 Star",{0,0,w-16,h},14,blue,true,true);
-        external(g,w-25,17,blue);
+        box(g,{1,1,w-2,h-2},11,down?0xffd8e4f4:white,0xffdce5ef);
+        text(g,L"去点 Star",{1,0,w-19,h},13.5f,blue,true,true);
+        external(g,w-22,17,blue);
+    }else if(id==wechat||id==alipay){
+        codes.card(g,id==wechat);
     }else if(id==license||id==notices){
         text(g,content,{0,0,w-15,h},12.5f,blue,false,true);
         external(g,w-22,14,blue);
@@ -145,159 +184,130 @@ inline void paintField(Graphics& g,const State& s,const Field& f,const std::wstr
         GraphicsPath border;roundPath(border,{3,3,w-6,h-6},8);g.DrawPath(&line,&border);
     }
 }
-class Window {
-    HWND hwnd{};
-    const State* state{};
-    float scale=1.0f;
-    static constexpr DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_CLIPCHILDREN;
-    static constexpr DWORD exStyle=WS_EX_CONTROLPARENT;
-    int px(int n) const {return static_cast<int>(scale*static_cast<float>(n)+0.5f);}
-    void position(HWND owner,UINT dpi,const RECT* desired){
-        RECT anchor{};
-        if(desired)anchor=*desired;
-        else if(IsWindowVisible(owner)&&!IsIconic(owner))GetWindowRect(owner,&anchor);
-        else{POINT pt{};GetCursorPos(&pt);anchor={pt.x,pt.y,pt.x+1,pt.y+1};}
-        MONITORINFO mi{sizeof(mi)};
-        if(!GetMonitorInfoW(MonitorFromRect(&anchor,MONITOR_DEFAULTTONEAREST),&mi))return;
-        auto a=mi.rcWork;
-        if(!desired&&(!IsWindowVisible(owner)||IsIconic(owner)))anchor=a;
-        RECT frame{};
-        AdjustWindowRectExForDpi(&frame,style,FALSE,exStyle,dpi);
-        // 标题栏和边框可能仍按前一个屏幕的 DPI 计算。按实际客户区再校正一次。
-        auto fit=[&](int dx,int dy){
-            scale=std::min({dpi/96.0f,(a.right-a.left-dx-4)/float(pageWidth),(a.bottom-a.top-dy-4)/float(pageHeight)});
-            if(scale<=0)scale=1;
-            const int w=px(pageWidth)+dx,h=px(pageHeight)+dy;
-            LONG x=desired?anchor.left:(anchor.left+anchor.right-w)/2;
-            LONG y=desired?anchor.top:(anchor.top+anchor.bottom-h)/2;
-            x=std::max(a.left,std::min(x,a.right-w));y=std::max(a.top,std::min(y,a.bottom-h));
-            SetWindowPos(hwnd,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
-        };
-        fit(frame.right-frame.left,frame.bottom-frame.top);
-        RECT client{},actual{};
-        if(GetClientRect(hwnd,&client)&&GetWindowRect(hwnd,&actual)&&
-           (client.right!=px(pageWidth)||client.bottom!=px(pageHeight)))
-            fit(actual.right-actual.left-client.right,actual.bottom-actual.top-client.bottom);
-        for(const auto& f:fields)
-            MoveWindow(GetDlgItem(hwnd,f.id),px(f.x),px(f.y),px(f.w),px(f.h),FALSE);
-        RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+class Page {
+    HWND host{};
+    const State* model{};
+    support_ui::Codes codes;
+    float scale=1.f;
+    int px(int value)const{return MulDiv(value,static_cast<int>(scale*96+0.5f),96);}
+    bool create(const Field& field){
+        const auto button=actionable(field);
+        const DWORD type=button?WS_TABSTOP|BS_OWNERDRAW:SS_OWNERDRAW;
+        const auto name=field.id==supportTitle&&button?L"支持作者，展开微信和支付宝二维码":field.name;
+        return CreateWindowExW(0,button?L"BUTTON":L"STATIC",name,WS_CHILD|type,0,0,1,1,
+            host,reinterpret_cast<HMENU>(INT_PTR(field.id)),GetModuleHandleW(nullptr),nullptr)!=nullptr;
     }
-    void click(int id){
-        if(!available(*state,id))return;
-        if(id==check||id==automatic){
-            const auto cmd=id==automatic?software::toggleAuto:state->staged()?software::restart:software::manual;
-            SendMessageW(GetWindow(hwnd,GW_OWNER),perform,cmd,reinterpret_cast<LPARAM>(hwnd));
-        }else if(auto url=link(id)){
-            if(reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd,L"open",url,nullptr,nullptr,SW_SHOWNORMAL))<=32)
-                MessageBoxW(hwnd,L"无法打开链接，请检查默认浏览器设置。",L"关于 AirClip",MB_OK|MB_ICONWARNING);
+    void panelVisible(bool show)const{
+        const UINT options=SWP_NOZORDER|SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOREDRAW|
+                           (show?SWP_SHOWWINDOW:SWP_HIDEWINDOW);
+        for(auto& item:items)SetWindowPos(GetDlgItem(host,item.id),nullptr,0,0,0,0,options);
+    }
+    void put(int id,const wchar_t* value)const{
+        auto child=GetDlgItem(host,id);
+        wchar_t prior[256]{};GetWindowTextW(child,prior,256);
+        if(wcscmp(prior,value)!=0){
+            SetWindowTextW(child,value);InvalidateRect(child,nullptr,FALSE);
         }
     }
-    LRESULT message(UINT msg,WPARAM wp,LPARAM lp){
-        switch(msg){
-        case WM_CREATE:
-            for(const auto& f:fields){
-                const auto type=f.action?WS_TABSTOP|BS_OWNERDRAW:SS_OWNERDRAW;
-                if(!CreateWindowExW(0,f.action?L"BUTTON":L"STATIC",f.name,WS_CHILD|WS_VISIBLE|type,0,0,1,1,
-                    hwnd,reinterpret_cast<HMENU>(INT_PTR(f.id)),GetModuleHandleW(nullptr),nullptr))return -1;
-            }
-            SetWindowTextW(GetDlgItem(hwnd,version),(L"v"+state->version).c_str());
-            return 0;
-        case WM_DPICHANGED:
-            position(GetWindow(hwnd,GW_OWNER),HIWORD(wp),reinterpret_cast<RECT*>(lp));return 0;
-        case WM_ERASEBKGND:return 1;
-        case WM_PAINT:{
-            PAINTSTRUCT ps{};
-            HDC dc=BeginPaint(hwnd,&ps);
-            {Graphics g(dc);configure(g,scale);backdrop(g);}
-            EndPaint(hwnd,&ps);return 0;
-        }
-        case WM_DRAWITEM:{
-            auto item=reinterpret_cast<DRAWITEMSTRUCT*>(lp);
-            if(!item||item->CtlID<product||item->CtlID>notices)break;
-            const auto& f=fields[item->CtlID-product];
-            wchar_t content[256]{};
-            GetWindowTextW(item->hwndItem,content,256);
-            Graphics g(item->hDC);configure(g,scale);paintField(g,*state,f,content,item->itemState);
-            return TRUE;
-        }
-        case WM_COMMAND:{
-            const auto id=LOWORD(wp);
-            if(id==IDCANCEL){destroy();return 0;}
-            if(HIWORD(wp)==BN_CLICKED&&id>=product&&id<=notices&&fields[id-product].action&&lp&&
-               GetDlgItem(hwnd,id)==reinterpret_cast<HWND>(lp))click(id);
-            return 0;
-        }
-        case WM_CLOSE:destroy();return 0;
-        case WM_NCDESTROY:{
-            auto previous=hwnd;hwnd=nullptr;state=nullptr;
-            SetWindowLongPtrW(previous,GWLP_USERDATA,0);
-            return DefWindowProcW(previous,msg,wp,lp);
-        }
-        }
-        return DefWindowProcW(hwnd,msg,wp,lp);
-    }
-    static LRESULT CALLBACK wnd(HWND w,UINT msg,WPARAM wp,LPARAM lp) noexcept{
-        auto self=reinterpret_cast<Window*>(GetWindowLongPtrW(w,GWLP_USERDATA));
-        if(msg==WM_NCCREATE){
-            self=static_cast<Window*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
-            self->hwnd=w;
-            SetWindowLongPtrW(w,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));
-        }
-        try{return self?self->message(msg,wp,lp):DefWindowProcW(w,msg,wp,lp);}
-        catch(...){return msg==WM_CREATE?-1:0;}
+    void discardPictures(){
+        for(int id:{wechat,alipay})if(auto picture=GetDlgItem(host,id))DestroyWindow(picture);
+        codes.clear();
     }
 public:
-    HWND handle()const{return hwnd;}
-    void destroy(){if(hwnd)DestroyWindow(hwnd);}
+    bool active()const{return host!=nullptr;}
+    const support_ui::Codes& pictures()const{return codes;}
+    void layout(float dpiScale){
+        if(!host)return;
+        scale=dpiScale;
+        for(auto& field:fields){
+            auto child=GetDlgItem(host,field.id);
+            if(!child)continue;
+            const auto f=placed(field,codes);
+            const auto visibility=shown(f,codes)?SWP_SHOWWINDOW:SWP_HIDEWINDOW;
+            SetWindowPos(child,nullptr,px(f.x),px(f.y),px(f.w),px(f.h),
+                SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW|visibility);
+        }
+        RedrawWindow(host,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+    }
+    void setExpanded(bool expand){
+        if(!host||expand==codes.visible()||!support_ui::Codes::bundled())return;
+        if(expand){
+            if(!available(*model,supportTitle))return;
+            try{
+                codes.load();
+                if(codes.visible()&&(!create(fields[wechat-back])||!create(fields[alipay-back])))discardPictures();
+            }catch(...){discardPictures();}
+        }else discardPictures();
+        put(supportTitle,codes.visible()?L"支持作者，收起二维码":
+            expand?L"二维码暂不可用，请重试":L"支持作者，展开微信和支付宝二维码");
+        layout(scale);
+    }
     void refresh(){
-        if(!hwnd)return;
-        auto put=[&](int id,const wchar_t* value){
-            auto child=GetDlgItem(hwnd,id);
-            wchar_t old[256]{};GetWindowTextW(child,old,256);
-            if(wcscmp(old,value)!=0){
-                SetWindowTextW(child,value);InvalidateRect(child,nullptr,FALSE);
-            }
-        };
-        put(status,state->updateText.empty()?L"从 GitHub 获取正式版本":state->updateText.c_str());
-        put(check,label(*state,check));put(automatic,label(*state,automatic));
-        for(const auto& f:fields)if(f.action){
-            const auto child=GetDlgItem(hwnd,f.id);
-            const bool active=available(*state,f.id);
-            if(bool(IsWindowEnabled(child))!=active){
-                if(!active&&GetFocus()==child)SetFocus(GetDlgItem(hwnd,automatic));
-                EnableWindow(child,active);
+        if(!host)return;
+        if(!available(*model,supportTitle))setExpanded(false);
+        put(status,model->updateText.empty()?L"从 GitHub 获取正式版本":model->updateText.c_str());
+        put(check,label(*model,check));put(automatic,label(*model,automatic));
+        for(const auto& f:fields)if(actionable(f)){
+            const auto child=GetDlgItem(host,f.id);
+            const bool allow=available(*model,f.id);
+            if(bool(IsWindowEnabled(child))!=allow){
+                if(!allow&&GetFocus()==child)SetFocus(GetDlgItem(host,back));
+                EnableWindow(child,allow);
             }
         }
     }
-    bool open(HWND owner,const State& model,HICON icon,HICON smallIcon){
-        if(hwnd){ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);return true;}
-        WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpfnWndProc=wnd;
-        wc.lpszClassName=className;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
-        if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
-        state=&model;
-        if(!CreateWindowExW(exStyle,className,L"关于 AirClip",style,0,0,pageWidth,pageHeight,
-            owner,nullptr,wc.hInstance,this))return false;
-        SendMessageW(hwnd,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(smallIcon?smallIcon:icon));
-        SendMessageW(hwnd,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(icon));
-        DWORD corners=2;DwmSetWindowAttribute(hwnd,33,&corners,sizeof(corners));
-        position(owner,GetDpiForWindow(owner),nullptr);
+    // 离开时只销毁本页创建的子控件。主窗口、会话、更新计时器和托盘均保持原状。
+    void leave(bool focus=true){
+        if(!host)return;
+        HWND main=host;
+        if(focus)SetFocus(main);
+        for(const auto& f:fields)if(auto child=GetDlgItem(main,f.id))DestroyWindow(child);
+        codes.clear();panelVisible(true);
+        host=nullptr;model=nullptr;
+        if(focus)SetFocus(GetDlgItem(main,upgrades));
+        RedrawWindow(main,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+    }
+    void detached(){host=nullptr;model=nullptr;codes.clear();}
+    bool enter(HWND main,const State& s,float dpiScale){
+        if(host){refresh();return true;}
+        host=main;model=&s;
+        for(const auto& f:fields)if(shown(f,codes)&&!create(f)){
+            leave();return false;
+        }
+        put(version,(L"v"+s.version).c_str());
         refresh();
-        ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);
-        SetFocus(hwnd);
+        panelVisible(false);
+        layout(dpiScale);
+        SetFocus(GetDlgItem(main,back));
+        return true;
+    }
+    void cancel(){
+        if(codes.visible())setExpanded(false);
+        else leave();
+    }
+    bool drawItem(const DRAWITEMSTRUCT& item)const{
+        if(!host||!owns(item.CtlID)||item.hwndItem!=GetDlgItem(host,item.CtlID))return false;
+        auto f=placed(fields[item.CtlID-back],codes);
+        if(!shown(f,codes))return false;
+        wchar_t content[256]{};
+        GetWindowTextW(item.hwndItem,content,256);
+        Graphics g(item.hDC);configure(g,scale);
+        paintField(g,*model,f,content,item.itemState,codes);
         return true;
     }
     bool route(MSG& m){
-        if(!hwnd||!(m.hwnd==hwnd||IsChild(hwnd,m.hwnd)))return false;
-        if(m.message==WM_KEYDOWN){
-            if(m.wParam==VK_ESCAPE){destroy();return true;}
-            if(m.wParam==VK_RETURN){
-                auto id=GetDlgCtrlID(m.hwnd);
-                if(id>=product&&id<=notices&&fields[id-product].action)SendMessageW(m.hwnd,BM_CLICK,0,0);
-                return true;
-            }
+        if(!host||!(m.hwnd==host||IsChild(host,m.hwnd)))return false;
+        if(m.message==WM_SYSKEYDOWN&&m.wParam==VK_LEFT&&(m.lParam&(1L<<29))){leave();return true;}
+        if(m.message!=WM_KEYDOWN)return false;
+        if(m.wParam==VK_BROWSER_BACK){leave();return true;}
+        if(m.wParam==VK_ESCAPE){if(!(m.lParam&(1L<<30)))cancel();return true;}
+        if(m.wParam==VK_RETURN){
+            const auto id=GetDlgCtrlID(m.hwnd);
+            if(!(m.lParam&(1L<<30))&&owns(id)&&actionable(fields[id-back])&&IsWindowEnabled(m.hwnd))
+                SendMessageW(m.hwnd,BM_CLICK,0,0);
+            return true;
         }
-        if(!IsDialogMessageW(hwnd,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
-        return true;
+        return false;
     }
 };
 }

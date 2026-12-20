@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-// 主窗口和关于窗口共用更新状态及现有计时器。打开关于不会发起网络请求。
+// 同步面板和关于页共用主窗口的更新状态和计时器。打开关于不会发起网络请求。
 namespace software {
 using Control=unsigned(*)(UINT,wchar_t*,UINT);
 constexpr UINT poll=0,automatic=1,manual=2,toggleAuto=3,restart=4;

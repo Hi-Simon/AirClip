@@ -6,10 +6,10 @@
 
 在普通用户权限的 Visual Studio 开发者 PowerShell 中运行。项目需要 PowerShell 7.4 以上、Git、Rust Stable 的 `x86_64-pc-windows-msvc` 工具链、Clippy、MSVC C++ 桌面组件、Windows SDK 和系统 tar。发布检查使用 Rust 1.100.1 与 PowerShell 7.6.9。只构建应用和测试时不需要 NSIS、iPhone、Apple 映像或任何签名私钥。
 
-使用 [0.9.9 对应源码](https://github.com/Hi-Simon/AirClip/releases/download/v0.9.9/AirClip-0.9.9-Desktop-source.zip) 时，解压后在含有 `build.ps1` 的 `AirClip` 目录执行。也可以直接获取标签。
+使用 [0.9.10 对应源码](https://github.com/Hi-Simon/AirClip/releases/download/v0.9.10/AirClip-0.9.10-Desktop-source.zip) 时，解压后在含有 `build.ps1` 的 `AirClip` 目录执行。也可以直接获取标签。
 
 ```powershell
-git clone --branch v0.9.9 --depth 1 https://github.com/Hi-Simon/AirClip.git
+git clone --branch v0.9.10 --depth 1 https://github.com/Hi-Simon/AirClip.git
 Set-Location AirClip
 rustup target add x86_64-pc-windows-msvc
 rustup component add clippy rustfmt
@@ -29,11 +29,11 @@ rustup component add clippy rustfmt
 ```
 
 - `Test` 执行 Clippy、库测试和合成的独立版收发回放。标记为忽略的项目另有条件，例如公开联网、交互式桌面、指定资源或签名发行包。
-- `Build` 只构建桌面入口，程序在 `dist/AirClip-0.9.9-Desktop-Auto/AirClip.exe`。请保留同目录的声明和 `licenses`。首次运行前请阅读[使用须知](../standalone/START.txt)。
-- `check-about.ps1` 使用隐藏窗口与模拟状态，检查「关于」、更新入口、外部链接、四档缩放和重复开关后的资源释放。测试不会打开外部页面或连接手机。
+- `Build` 只构建桌面入口，程序在 `dist/AirClip-0.9.10-Desktop-Auto/AirClip.exe`。请保留同目录的声明和 `licenses`。首次运行前请阅读[使用须知](../standalone/START.txt)。
+- `check-about.ps1` 使用隐藏窗口与模拟状态，检查主面板和托盘进入「关于」的路径、窗口尺寸、键盘操作、更新入口、外部链接、四档缩放和 50 轮往返后的资源释放。测试不会打开外部页面或连接手机。
 - `check.ps1` 在测试目录创建一次性密钥和两个虚构版本，离线回放更新与回滚。回放程序使用独立的实例锁和模拟设置，可以保留在用的正式版。这个测试不会签发正式更新或连接手机。
 
-图标来自 [AirClip 矢量原稿](airclip.svg)。正式构建在编译机用 PowerShell 7、WPF 和 Windows SDK 的 `rc.exe` 生成九档 ICO、预览 PNG 和版本资源，产物位于 `target/static-099/art/`。直接执行 `cargo build` 会使用调试图标。运行发行版时无需加载 WPF。发布新版本时一起更新[版本徽章](badges/version.svg)和安装链接。
+图标来自 [AirClip 矢量原稿](airclip.svg)。正式构建在编译机用 PowerShell 7、WPF 和 Windows SDK 的 `rc.exe` 生成九档 ICO、预览 PNG 和版本资源，产物位于 `target/static-0910/art/`。直接执行 `cargo build` 会使用调试图标。运行发行版时无需加载 WPF。发布新版本时一起更新[版本徽章](badges/version.svg)和安装链接。
 
 需要生成安装包时，请使用 NSIS 3.13 官方发行版。在 PowerShell 为 `AIRCLIP_NSIS` 设置其 `Bin\makensis.exe` 的路径，或把该目录加入当前进程的 PATH。脚本核对编译器 SHA-256，不匹配时停止。
 
@@ -45,6 +45,12 @@ rustup component add clippy rustfmt
 验证脚本在新的临时子目录运行免注册安装和卸载，不把它加入开始菜单。
 
 在普通 Windows 桌面会话执行 `./standalone/check-tray.ps1 -Rounds 50 -IdleSeconds 120` 可以复核已打包程序的托盘启停和空闲资源。它只使用 `--check-tray` 隔离入口，不读取个人配对、不连接手机，也不启动自动更新计时器。测试期间托盘会短暂出现图标。
+
+## 关于页的可选二维码
+
+普通源码构建没有个人收款资源，「支持作者」不提供展开操作。生成作者版时，只在构建进程中将 `AIRCLIP_SUPPORT_DIR` 设为仓库外的本地目录。目录内需要同时提供 `airclip-wechat.jpg.b64` 和 `airclip-alipay.jpg.b64`，分别是正方形 JPEG 的标准 Base64 文本。建议先移除照片元数据。文件不会被放入 Git，生成的程序包含两张可被提取的公开图片。
+
+运行 `./standalone/check-about.ps1 -View preview` 打开本地交互预览。预览关闭了同步、更新和外链。点击右上角的「关于」在主窗口切换页面，点击「支持作者」展开二维码。按 Esc 收起，再按 Esc 返回。`-View home`、`-View default` 和 `-View expanded-default` 分别用于核对主面板、关于页及展开状态。发布前请核对左右两码的收款方及来源。程序只从自身资源读取，不下载或替换二维码。
 
 ## 发行包与来源
 
