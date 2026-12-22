@@ -3,7 +3,7 @@
 mod github;
 mod install;
 mod package;
-mod storage;
+pub(super) mod storage;
 #[cfg(test)]
 mod tests;
 
@@ -182,7 +182,9 @@ impl Runtime {
         }
         self.ready = Some(candidate);
         if !storage::can_install(&self.data) {
-            self.note(format!("已下载 {candidate}，等待复核临时映像"));
+            self.note(format!(
+                "已下载 {candidate}，映像记录未确认，请开启同步并解锁手机后再试"
+            ));
         } else if self.prefs.automatic && !resumed {
             self.install(quiet)?;
             return Ok(true);

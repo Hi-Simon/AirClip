@@ -5,7 +5,7 @@
 namespace panel {
 using namespace Gdiplus;
 constexpr int width=484,height=564;
-constexpr unsigned enabled=1,fileSync=2,paused=4,online=8,trusted=16,paired=32,pending=64,error=0x8000;
+constexpr unsigned enabled=1,fileSync=2,paused=4,online=8,trusted=16,paired=32,imageRecord=64,unpairing=128,error=0x8000;
 constexpr int toggle=101,files=102,suspend=103,retry=104,quit=105,autostart=106,networks=107,upgrades=108;
 struct Item {int id,x,y,w,h;};
 constexpr std::array<Item,8> items{{
@@ -24,11 +24,12 @@ struct State {
     bool closing{},tray{},loginOn{},loginUnavailable{},loginConflict{},locked{},diagnostic{},monitoring{true};
     unsigned count()const{return (flags>>16)&63;}
     bool has(unsigned bit)const {return (flags&bit)!=0;}
-    bool needTrust()const {return has(online)&&!has(trusted)&&(has(enabled)||has(pending));}
+    bool needTrust()const {return has(online)&&!has(trusted)&&(has(enabled)||has(imageRecord));}
     bool can(int id)const {
         if(closing)return false;
+        if(has(unpairing))return id==quit;
         if(diagnostic && id!=suspend && id!=retry && id!=quit)return false;
-        if(id==networks)return count() || has(online);
+        if(id==networks)return count() || has(online|paired);
         if(id==autostart)return !loginUnavailable&&!loginConflict;
         if(id==files)return has(enabled)&&has(paired);
         if(id==toggle)return has(enabled)||has(online);
@@ -38,7 +39,7 @@ struct State {
     const wchar_t* button(int id)const {
         switch(id){
             case upgrades:return staged()?L"关于 AirClip，更新已就绪":L"关于 AirClip";
-            case networks:return L"管理可信网络";
+            case networks:return L"管理网络与配对";
             case autostart:return loginOn?L"取消登录时启动":L"登录时启动并收到托盘";
             case toggle:return has(enabled)?L"关闭同步并保留配对":L"开启同步并配对";
             case files:return has(fileSync)?L"关闭双向文件同步":L"开启双向文件同步";
@@ -54,7 +55,8 @@ struct State {
         if(!monitoring)return L"等待系统";
         if(locked && has(enabled))return L"已锁定";
         if(has(error))return L"请检查";
-        if(!has(enabled))return has(pending)?L"待复核":L"未开启";
+        if(has(unpairing))return L"解除中";
+        if(!has(enabled))return tone==2?L"请检查":L"未开启";
         if(has(paused))return L"已暂停";
         if(!has(online))return L"等待网络";
         if(!has(trusted))return L"待确认";
@@ -64,17 +66,20 @@ struct State {
         return (tone==1||tone==3)?L"已连接":(tone==2?L"请检查":(has(paired)?L"准备中":L"配对中"));
     }
     std::wstring description()const{
-        if(closing)return L"已停止新的同步，正在释放会话并核对临时映像。";
+        if(closing)return L"正在关闭同步连接，保留配对和映像记录。";
         if(diagnostic)return L"托盘自检模式，未读取设置或连接手机。完成后可直接退出。";
         if(!monitoring)return L"等待 Windows 网络及会话服务就绪，当前已停止同步。";
         if(locked && has(enabled))return L"Windows 已锁定，解锁后自动检查连接。";
         if(has(error)&&!detail.empty())return detail;
-        if(!has(enabled)&&!has(pending))return has(paired)?L"已保留手机配对。开启后将自动连接这部 iPhone。":L"将两台设备接入同一可信局域网，开启同步后按提示配对。";
+        if(has(unpairing))return L"正在核实并释放映像，请保持 iPhone 解锁。";
+        if(!has(enabled)&&(tone==1||tone==2)&&!detail.empty())return detail;
+        if(!has(enabled)&&has(imageRecord))return L"同步已关闭，配对与映像记录保留。开启时会重新核实手机状态。";
+        if(!has(enabled))return has(paired)?L"已保留手机配对。开启后将自动连接这部 iPhone。":L"将两台设备接入同一可信局域网，开启同步后按提示配对。";
         if(!has(online))return L"请连接可信 Wi-Fi 或有线局域网，等待网络就绪。";
         if(!has(trusted))return L"网络已变化。请先确认当前局域网可信，再点「确认网络」。";
-        if(has(paused)&&!has(pending))return L"同步已暂停，重启后仍保持暂停。点「继续同步」可恢复。";
+        if(has(paused))return L"同步已暂停，保留配对和映像。点「继续同步」后自动核实并重连。";
         if(!detail.empty())return detail;
-        return !has(enabled)?L"正在检查上一次会话的临时映像。":L"请保持 iPhone 解锁，等待建立连接。";
+        return L"请保持 iPhone 解锁，等待建立连接。";
     }
 };
 constexpr DWORD paper=0xfff3f6fa, ink=0xff16283f, dim=0xff576b84, white=0xffffffff;
@@ -190,7 +195,7 @@ void button(Graphics& g,const State& s,int id,bool pressed,bool focus){
     }else if(id==networks){
         g.Clear(Color(0xff164968));
         box(g,{1,1,w-2,h-2},10,pressed?0xff154264:0xff24607b,active?0xff6a99b1:0xff416e88);
-        text(g,L"可信网络  ·  "+std::to_wstring(s.count()),{0,0,w,h},13,active?white:0xffabc6dc,false,true);
+        text(g,L"网络与配对  ·  "+std::to_wstring(s.count()),{0,0,w,h},13,active?white:0xffabc6dc,false,true);
     }else if(id==toggle||id==files||id==autostart){
         g.Clear(Color(white));const bool on=id==autostart?s.loginOn:s.has(id==toggle?enabled:fileSync);
         DWORD base=on?(active?0xff007f74:0xff83b7b4):(active?0xff95a5b9:0xffd7dfe9);

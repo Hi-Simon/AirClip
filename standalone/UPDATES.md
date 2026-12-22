@@ -2,20 +2,20 @@
 
 ## 安装独立版
 
-从[正式发布页](https://github.com/Hi-Simon/AirClip/releases/latest)下载 `AirClip-0.9.10-Desktop-Setup-x64.exe`。默认安装到 `%LOCALAPPDATA%\Programs\AirClip`。从开始菜单打开「AirClip 独立版」或运行安装目录里的 `AirClip.exe`。安装时无需下载源代码或手动打开 `.nku`。
-
-**从 0.9.9 升级**　点右上角「关于」或托盘菜单「关于 AirClip」，点「检查更新」。出现「重启安装」后先完成文件粘贴，再点它安装。升级后，「关于」在主窗口中打开，点左上角箭头返回同步面板。
+从[正式发布页](https://github.com/Hi-Simon/AirClip/releases/latest)下载 `AirClip-0.9.9-Desktop-Setup-x64.exe`。默认安装到 `%LOCALAPPDATA%\Programs\AirClip`。从开始菜单打开「AirClip 独立版」或运行安装目录里的 `AirClip.exe`。安装时无需下载源代码或手动打开 `.nku`。
 
 **从 0.9.8 升级**　已在运行旧版时，从右上角「更新」或托盘「版本与更新」检查并下载，等就绪后重启安装。无需卸载或重新配对。升级后，作者、更新、反馈、许可和支持入口都在「关于」中。
 
-需要重新安装时，先关闭登录启动和同步，等手机临时映像卸载复核结束，从托盘退出，再用 Windows「已安装的应用」卸载程序。保留手机配对和用户数据，使用同一 Windows 账户安装后按需重新启用。
+**0.9.11 独立版**支持保留已确认的开发者映像。升级时会断开剪贴板连接，更新程序只检查本机记录，不要求手机在线。重新启动后，只有同步开启且两端解锁、可信网络就绪时才核实手机。手机重启或映像已消失会触发按需重载。
+
+需要重新安装时，从托盘退出，再用 Windows「已安装的应用」卸载。存在映像记录时请在同一可信网络解锁手机。无法完成核实时保留本机安装与配对。旧版通过自动更新切换后，使用 Windows 中的卸载入口可执行新版清理。直接运行旧安装目录中的旧卸载器可能跳过清理。0.9.10 及更早版本首次升级仍按旧版规则处理。
 
 ## 核对下载
 
-在[发行页](https://github.com/Hi-Simon/AirClip/releases/tag/v0.9.10)下载对应的 .sha256 文件，与安装包放在同一文件夹。打开这个目录的 PowerShell，核对下载是否完整。
+在[发行页](https://github.com/Hi-Simon/AirClip/releases/tag/v0.9.9)下载对应的 .sha256 文件，与安装包放在同一文件夹。打开这个目录的 PowerShell，核对下载是否完整。
 
 ~~~powershell
-$name = 'AirClip-0.9.10-Desktop-Setup-x64.exe'
+$name = 'AirClip-0.9.9-Desktop-Setup-x64.exe'
 $expected = (Get-Content -LiteralPath "$name.sha256" -Raw).Split(' ')[0]
 if ((Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash -ne $expected) {
     throw '安装包摘要不一致，请勿运行'
@@ -32,10 +32,10 @@ if ((Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash -ne $expected) {
 | 主窗口右上角「关于」、托盘右键「关于 AirClip」 | 查看安装版本、最近状态、是否自动检查，以及下载和重启入口 |
 | 自动检查并下载更新（默认开） | 程序启动约 18 秒后检查是否到期。成功检查后 24 小时内不重复请求，失败后约 2 小时再试。运行期间按两小时的窗口计时器判断是否到期。关机或应用退出期间不检查 |
 | 检查更新 | 忽略检查间隔，只下载高于当前版本的正式包。若有更新，下载完成后可稍后安装 |
-| 重启安装 | 请先完成文件粘贴。确认后正常停止会话并核对临时映像。仅清理成功才切换版本 |
+| 重启安装 | 先完成文件粘贴。停止设备会话，保留已确认的映像和配对，再切换版本 |
 | 已就绪 | 保持自动更新开启时，下次启动在加载同步核心前安装。通过登录项启动时回到托盘。不会为了下载完成而强制中断正在进行的同步 |
 | 关闭自动更新 | 停止后续自动请求和自动安装。已在执行的网络调用到达取消点后停止，已下载的有效包仍可手动安装 |
-| 临时映像待复核 | 推迟安装。回到可信网络，解锁已配对的 iPhone，等原版本处理回执。请保留配对与回执 |
+| 映像加载中断或记录无法验证 | 推迟安装。回到可信网络，开启同步，解锁 iPhone 等待核实。请保留配对与回执 |
 
 更新请求使用 [GitHub 正式发布链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)。检查入口为 [Hi-Simon/AirClip 的最新发布](https://github.com/Hi-Simon/AirClip/releases/latest)，无需登录或令牌。GitHub 可见正常 HTTPS 请求的来源 IP、客户端标识、路径及所需的版本和平台。请求不携带配对文件、手机标识、剪贴板、Windows 用户名或局域网名称。检查不依赖手机连接。
 
@@ -48,7 +48,7 @@ flowchart LR
     B -->|是| D[下载临时包并验签]
     D --> E[登记待更新文件]
     E --> F{启动或确认重启}
-    F -->|映像待复核| C
+    F -->|记录未确认| C
     F -->|可安全退出| G[临时更新进程再次验签]
     G --> H[解压校验并备份旧文件]
     H --> I[逐项替换 主程序最后]
@@ -76,7 +76,7 @@ flowchart LR
 cargo test --offline --locked --manifest-path ./standalone/Cargo.toml --lib -- --exact desktop::update::tests::signed_release_matches_every_packaged_file --ignored
 ```
 
-4. 发布到同一 GitHub 仓库时，先创建草稿并上传签名更新包、安装器、相应源码以及三份校验文件。示例标签为 `v0.9.10`，对应更新附件必须准确命名为 `AirClip-0.9.10-Desktop-x64.nku`。核对后再发布为 Latest 正式版。GitHub 自动生成的源码归档或单独的 Setup 无法触发更新。客户端只接受形如 `v主版本.次版本.修订号` 的正式标签。
+4. 发布到同一 GitHub 仓库时，先创建草稿并上传签名更新包、安装器、相应源码以及三份校验文件。示例标签为 `v0.9.9`，对应更新附件必须准确命名为 `AirClip-0.9.9-Desktop-x64.nku`。核对后再发布为 Latest 正式版。GitHub 自动生成的源码归档或单独的 Setup 无法触发更新。客户端只接受形如 `v主版本.次版本.修订号` 的正式标签。
 5. 在对应版本的构建目录运行以下联网验证。第一项获取最新发布及安装包校验文件，第二项核对同版本不重复下载，再使用临时目录模拟较低版本下载更新，验签后逐字节比对本地包。两项均不执行网络下载的程序。
 
 ```powershell

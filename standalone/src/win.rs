@@ -31,6 +31,9 @@ use windows_sys::{
 };
 use zeroize::{Zeroize, Zeroizing};
 const TEXT: u32 = 13;
+const DROP: u32 = 15;
+const BITMAP: u32 = 2;
+const DIB: u32 = 8;
 pub fn version() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
@@ -362,6 +365,7 @@ struct Formats {
     rtf: u32,
     ignore: [u32; 6],
     virtual_files: [u32; 3],
+    drop_effect: u32,
 }
 impl Formats {
     fn ids(&self, kind: Format) -> &[u32] {
@@ -428,6 +432,7 @@ impl Formats {
                 register(w!("org.nspasteboard.TransientType"))?,
                 register(w!("1Password"))?,
             ],
+            drop_effect: register(w!("Preferred DropEffect"))?,
             virtual_files: [
                 register(w!("FileGroupDescriptorW"))?,
                 register(w!("FileGroupDescriptor"))?,
@@ -490,6 +495,18 @@ impl Clipboard {
 fn policy(f: Formats, has: impl Fn(u32) -> bool, flag: impl Fn(u32) -> Option<u32>) -> bool {
     policy_for(false, f, has, flag)
 }
+// NekoDrop 的「最近收到 → 复制」会同时提供文件列表和解码后的位图。
+// 只取系统可转换的 DIB。带拖放动作、虚拟文件、文字或富文本的条目不走此通道。
+fn bitmap_drop(f: Formats, has: impl Fn(u32) -> bool) -> bool {
+    has(DROP)
+        && has(BITMAP)
+        && (has(DIBV5) || has(DIB))
+        && ![f.drop_effect, TEXT, f.html, f.rtf]
+            .into_iter()
+            .chain(f.virtual_files)
+            .chain(f.original)
+            .any(has)
+}
 fn policy_for(
     picture: bool,
     f: Formats,
@@ -516,7 +533,8 @@ fn policy_for(
                         || f.jpeg.iter().any(|&id| has(id)))))
     };
     class
-        && ![f.private, f.origin, 15]
+        && (!has(DROP) || (picture && bitmap_drop(f, &has)))
+        && ![f.private, f.origin]
             .into_iter()
             .chain(f.ignore)
             .chain(f.virtual_files)
@@ -841,7 +859,7 @@ fn publish_block(handle: usize, expect: u32, content: Content) -> Option<u32> {
 }
 
 pub fn has_files(hwnd: usize, expected: u32) -> bool {
-    if unsafe { IsClipboardFormatAvailable(15) } == 0 {
+    if unsafe { IsClipboardFormatAvailable(DROP) } == 0 {
         return false;
     }
     let Some(f) = formats() else { return false };
@@ -853,7 +871,8 @@ pub fn has_files(hwnd: usize, expected: u32) -> bool {
 // 资源管理器的本地 Ctrl+C 会同时公布 CF_HDROP、FileGroupDescriptorW 和 FileContents。
 // 附带描述不是虚拟文件的充分条件。只把序号交给助手，助手独立核实来源、复制动作和本地路径。
 fn file_policy(f: Formats, has: impl Fn(u32) -> bool, flag: impl Fn(u32) -> Option<u32>) -> bool {
-    has(15)
+    has(DROP)
+        && !bitmap_drop(f, &has)
         && !has(TEXT)
         && ![f.private, f.origin].into_iter().chain(f.ignore).any(&has)
         && [f.history, f.cloud]
@@ -902,7 +921,16 @@ fn copy_global(fmt: u32, cap: usize) -> Option<crate::pixels::Bytes> {
             GlobalUnlock(block);
             return None;
         }
-        data.extend_from_slice(slice);
+        if matches!(fmt, DIBV5 | DIB) && IsClipboardFormatAvailable(DROP) != 0 {
+            let Some((head, body)) = crate::pixels::bitmap_parts(slice) else {
+                GlobalUnlock(block);
+                return None;
+            };
+            data.extend_from_slice(head);
+            data.extend_from_slice(body);
+        } else {
+            data.extend_from_slice(slice);
+        }
         GlobalUnlock(block);
         Some(data)
     }
@@ -1020,7 +1048,8 @@ pub fn capture_picture(hwnd: usize, expected: u32) -> Option<crate::pixels::Byte
         if !clip.allowed_format(f, true) {
             return None;
         }
-        let raw = if clip.has(id) {
+        // 文件与位图共存时忽略所有额外编码，只取系统图像，不访问路径。
+        let raw = if (!clip.has(DROP) || matches!(id, DIB | DIBV5)) && clip.has(id) {
             copy_global(id, cap)
         } else {
             None
@@ -1063,6 +1092,47 @@ pub fn prepare_picture(raw: &[u8], jpeg: bool) -> Option<Picture> {
     let decoder = crate::pixels::Decoder::new(raw, jpeg)?;
     Block::fill(decoder.len, |dst| decoder.render(dst)).map(Picture)
 }
+// 对应 helper/kinds.inc 的文件编号。只处理已经由本次文件通道校验过的图片。
+fn photo_block(kind: u32, bytes: &[u8], fmt: u32) -> Option<Block> {
+    let format = match kind {
+        7 => Format::Png,
+        8 => Format::Jpeg,
+        9 => Format::Gif,
+        10 => Format::Heic,
+        18 => Format::Heif,
+        _ => return None,
+    };
+    if !matches!(fmt, DIBV5 | DIB) {
+        if !format.native() || !formats()?.ids(format).contains(&fmt) {
+            return None;
+        }
+        let n = crate::pixels::encoded_length(bytes, format.codec())?;
+        return Block::new(&bytes[..n]);
+    }
+    let d = crate::pixels::Decoder::with_codec(bytes, format.codec())?;
+    if fmt == DIB {
+        Block::fill(d.dib_len(), |dst| d.render_dib(dst))
+    } else {
+        Block::fill(d.len, |dst| d.render(dst))
+    }
+}
+
+// SAFETY: 由本进程 OLE 提供者同步调用。映射在返回前有效，成功时将 HGLOBAL 所有权移交给调用方。
+#[unsafe(no_mangle)]
+unsafe extern "C" fn nc_photo_block(kind: u32, data: *const u8, len: u32, fmt: u32) -> HGLOBAL {
+    if data.is_null() || len == 0 || len as usize > crate::pixels::MAX_WIRE {
+        return null_mut();
+    }
+    std::panic::catch_unwind(|| {
+        let bytes = unsafe { std::slice::from_raw_parts(data, len as usize) };
+        let mut block = photo_block(kind, bytes, fmt)?;
+        Some(std::mem::replace(&mut block.0, null_mut()))
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(null_mut())
+}
+
 pub fn announce_picture(hwnd: usize, expected: u32, offer: Offer) -> Option<u32> {
     publish_block(hwnd, expected, Content::Deferred(offer))
 }
@@ -1070,6 +1140,33 @@ pub fn announce_picture(hwnd: usize, expected: u32, offer: Offer) -> Option<u32>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_photo_supplies_both_dib_headers_and_rejects_wrong_types() {
+        let mut dib = vec![0u8; 40 + 8];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&2u32.to_le_bytes());
+        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+        dib[12..16].copy_from_slice(&0x200001u32.to_le_bytes());
+        dib[40..].copy_from_slice(&[4, 30, 78, 255, 6, 56, 9, 255]);
+        let full = crate::pixels::normalize_owned(crate::pixels::Bytes::new(dib)).unwrap();
+        let png = crate::pixels::encode(full.clone()).unwrap();
+        let v5 = Picture(photo_block(7, &png, DIBV5).unwrap())
+            .test_bytes()
+            .unwrap();
+        assert_eq!(v5.as_slice(), full.as_slice());
+        let legacy = TextBlock(photo_block(7, &png, DIB).unwrap(), DIB)
+            .sample()
+            .unwrap();
+        assert_eq!(&legacy[0..4], &40u32.to_le_bytes());
+        assert_eq!(&legacy[16..20], &[0; 4]);
+        assert_eq!(&legacy[40..48], &full[124..]);
+        assert!(photo_block(8, &png, DIB).is_none());
+        assert!(photo_block(1, &png, DIBV5).is_none());
+        assert!(photo_block(7, &png[..png.len() - 1], DIBV5).is_none());
+        assert!(photo_block(7, &png, DROP).is_none());
+        assert!(unsafe { nc_photo_block(7, null(), 10, DIB) }.is_null());
+    }
+
     #[test]
     fn reject_private_origin_file_and_malformed_permissions() {
         let f = Formats {
@@ -1085,7 +1182,30 @@ mod tests {
             rtf: 46,
             ignore: [50, 51, 52, 53, 54, 55],
             virtual_files: [56, 57, 58],
+            drop_effect: 60,
         };
+        for dib in [DIBV5, DIB] {
+            let recent = |id| [DROP, BITMAP, dib].contains(&id);
+            assert!(policy_for(true, f, recent, |_| None));
+            assert!(!policy_for(false, f, recent, |_| None));
+            assert!(!file_policy(f, recent, |_| None));
+            for block in [f.private, f.origin, f.history, f.cloud, TEXT, f.rtf, f.html]
+                .into_iter()
+                .chain(f.ignore)
+                .chain(f.virtual_files)
+                .chain(f.original)
+            {
+                assert!(!policy_for(
+                    true,
+                    f,
+                    |id| recent(id) || id == block,
+                    |_| Some(0)
+                ));
+            }
+            let explorer_preview = |id| recent(id) || id == f.drop_effect;
+            assert!(file_policy(f, explorer_preview, |_| None));
+            assert!(!policy_for(true, f, explorer_preview, |_| None));
+        }
         let explorer = |id| [15, f.virtual_files[0], f.virtual_files[2]].contains(&id);
         assert!(file_policy(f, explorer, |_| None));
         assert!(file_policy(f, |id| id == 15, |_| None));

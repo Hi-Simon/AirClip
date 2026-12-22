@@ -44,6 +44,7 @@ fn main() {
         "src/embedded.cpp",
         "src/network.h",
         "src/desktop/login.h",
+        "src/desktop/uninstall.h",
         "src/desktop/update.h",
         "src/desktop/about.h",
         "src/desktop/support.h",

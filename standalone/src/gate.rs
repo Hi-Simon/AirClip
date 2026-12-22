@@ -45,6 +45,8 @@ pub struct Plan {
     pub enabled: bool,
     pub files: bool,
     pub paused: bool,
+    /// 仅由独立版的显式确认触发，不持久化，退出或网络变化后不重放。
+    pub unlink: bool,
     pub radio: bool,
     pub exit: bool,
     pub network: Network,
@@ -52,7 +54,7 @@ pub struct Plan {
 }
 impl Plan {
     pub fn eligible(self) -> bool {
-        self.configured && self.enabled && !self.exit && !self.paused && !self.radio
+        self.configured && self.enabled && !self.exit && !self.unlink && !self.paused && !self.radio
     }
     pub fn change(&mut self, action: Command) -> bool {
         let old = *self;
@@ -61,6 +63,7 @@ impl Plan {
         }
         match action {
             Command::Config(on) => {
+                self.unlink = false;
                 self.files = false;
                 self.configured = true;
                 if self.enabled != on {

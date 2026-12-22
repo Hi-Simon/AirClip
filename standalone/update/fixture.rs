@@ -67,6 +67,9 @@ mod images {
 }
 
 mod desktop {
+    pub fn retained_image(cipher: &[u8]) -> bool {
+        cipher == b"fixture-confirmed-only"
+    }
     const DESKTOP_MUTEX: windows_sys::core::PCWSTR =
         windows_sys::w!("Local\\AirClip.UpdateFixture.1");
     pub fn wide(s: &str) -> Vec<u16> {

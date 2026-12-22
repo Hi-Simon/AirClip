@@ -6,10 +6,10 @@
 
 在普通用户权限的 Visual Studio 开发者 PowerShell 中运行。项目需要 PowerShell 7.4 以上、Git、Rust Stable 的 `x86_64-pc-windows-msvc` 工具链、Clippy、MSVC C++ 桌面组件、Windows SDK 和系统 tar。发布检查使用 Rust 1.100.1 与 PowerShell 7.6.9。只构建应用和测试时不需要 NSIS、iPhone、Apple 映像或任何签名私钥。
 
-使用 [0.9.10 对应源码](https://github.com/Hi-Simon/AirClip/releases/download/v0.9.10/AirClip-0.9.10-Desktop-source.zip) 时，解压后在含有 `build.ps1` 的 `AirClip` 目录执行。也可以直接获取标签。
+使用 [0.9.11 对应源码](https://github.com/Hi-Simon/AirClip/releases/download/v0.9.11/AirClip-0.9.11-Desktop-source.zip) 时，解压后在含有 `build.ps1` 的 `AirClip` 目录执行。也可以直接获取标签。
 
 ```powershell
-git clone --branch v0.9.10 --depth 1 https://github.com/Hi-Simon/AirClip.git
+git clone --branch v0.9.11 --depth 1 https://github.com/Hi-Simon/AirClip.git
 Set-Location AirClip
 rustup target add x86_64-pc-windows-msvc
 rustup component add clippy rustfmt
@@ -29,7 +29,7 @@ rustup component add clippy rustfmt
 ```
 
 - `Test` 执行 Clippy、库测试和合成的独立版收发回放。标记为忽略的项目另有条件，例如公开联网、交互式桌面、指定资源或签名发行包。
-- `Build` 只构建桌面入口，程序在 `dist/AirClip-0.9.10-Desktop-Auto/AirClip.exe`。请保留同目录的声明和 `licenses`。首次运行前请阅读[使用须知](../standalone/START.txt)。
+- `Build` 只构建桌面入口，程序在 `dist/AirClip-0.9.11-Desktop-Auto/AirClip.exe`。请保留同目录的声明和 `licenses`。首次运行前请阅读[使用须知](../standalone/START.txt)。
 - `check-about.ps1` 使用隐藏窗口与模拟状态，检查主面板和托盘进入「关于」的路径、窗口尺寸、键盘操作、更新入口、外部链接、四档缩放和 50 轮往返后的资源释放。测试不会打开外部页面或连接手机。
 - `check.ps1` 在测试目录创建一次性密钥和两个虚构版本，离线回放更新与回滚。回放程序使用独立的实例锁和模拟设置，可以保留在用的正式版。这个测试不会签发正式更新或连接手机。
 

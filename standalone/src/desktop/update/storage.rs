@@ -72,9 +72,22 @@ impl Prefs {
     }
 }
 
-pub(super) fn can_install(data: &Path) -> bool {
-    // 主窗口还未加载配对。和 Receipt::vacant 一样，只有明确不存在时才放行。
-    matches!(data.join("wireless-ddi.pending").symlink_metadata(),Err(e) if e.kind()==ErrorKind::NotFound)
+pub(in crate::desktop) fn can_install(data: &Path) -> bool {
+    // 不启动设备会话，不改写回执。只允许不存在或本用户已确认的独立版回执。
+    let path = data.join("wireless-ddi.pending");
+    match regular(&path) {
+        Ok(false) => true,
+        Ok(true) => {
+            let Ok(file) = locked(&path) else {
+                return false;
+            };
+            let mut cipher = Vec::new();
+            file.take(4097).read_to_end(&mut cipher).is_ok()
+                && (1..=4096).contains(&cipher.len())
+                && super::super::retained_image(&cipher)
+        }
+        Err(_) => false,
+    }
 }
 
 fn safe(m: &fs::Metadata) -> bool {

@@ -127,6 +127,9 @@ pub struct File {
     pub size: Option<usize>,
 }
 impl File {
+    pub(crate) fn is_image(self) -> bool {
+        matches!(self.kind, 7..=10 | 18)
+    }
     pub fn uti(self) -> Option<&'static str> {
         Some(TYPES.get(self.kind.checked_sub(1)? as usize)?.1)
     }
@@ -164,6 +167,35 @@ impl From<Pdf> for Batch {
     }
 }
 impl Batch {
+    // 一项照片只映射成一个可验证的公开图片文件，顺序与手机条目严格一一对应。
+    pub(crate) fn photos(
+        s: &PasteboardSnapshot,
+        public: impl Fn(&idevice::core_device::PasteboardItem) -> Option<(&'static str, Option<usize>)>,
+    ) -> Option<Self> {
+        let revision = s.change_count.filter(|r| *r >= 0)?;
+        if !(1..=MAX_ITEMS).contains(&s.items.len())
+            || s.pasteboard_name.as_deref().is_some_and(|v| v != GENERAL)
+        {
+            return None;
+        }
+        let mut files = Vec::new();
+        files.try_reserve_exact(s.items.len()).ok()?;
+        for (i, item) in s.items.iter().enumerate() {
+            let (uti, size) = public(item)?;
+            let kind = (TYPES.iter().position(|(_, u)| *u == uti)? + 1) as u32;
+            let file = File { kind, size };
+            if item.index != i || !file.is_image() || !file.valid() {
+                return None;
+            }
+            files.push(file);
+        }
+        Some(Self {
+            revision,
+            files,
+            sources: Vec::new(),
+            notes: false,
+        })
+    }
     pub fn source(&self, index: usize) -> Option<(usize, &'static str)> {
         let file = self.files.get(index)?;
         if self.sources.is_empty() {

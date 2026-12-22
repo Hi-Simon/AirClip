@@ -2,7 +2,6 @@
 //! 只有当前许可、设备与映像状态均匹配后才在已建立的隧道中打开剪贴板。
 use crate::{
     Fault, Result, board,
-    device::State,
     endpoint::{self, Connected},
     media::{self, Offer},
     pixels::Bytes,
@@ -15,6 +14,27 @@ use idevice::{
 use std::time::Duration;
 use tokio::{sync::mpsc, time::Instant};
 
+// 文件同步开启时，独立版由同一个 OLE 对象同时提供像素和虚拟文件。
+// 无文件权限或缺少双格式支持的插件仍可通过原来的延迟位图通道粘贴单图。
+fn incoming_files(
+    meta: &idevice::core_device::PasteboardSnapshot,
+    standalone: bool,
+) -> Option<crate::document::Batch> {
+    if meta
+        .items
+        .first()
+        .is_some_and(|i| i.types.iter().any(|u| u == media::PHOTO_ID))
+    {
+        if !standalone && meta.items.len() == 1 {
+            return None;
+        }
+        return crate::document::Batch::photos(meta, |item| {
+            let (format, size) = media::photo_item(item)?;
+            Some((format.uti(), size))
+        });
+    }
+    crate::document::batch(meta)
+}
 pub struct Direct {
     session: Connected,
     board: board::Board,
@@ -36,20 +56,7 @@ impl Direct {
     ) -> Result<Self> {
         if let Some(record) = owner {
             record.validate()?;
-            let installed = s
-                .owned_image(record.personal)
-                .await
-                .map_err(|_| Fault::Disconnected)?;
-            if installed == State::OtherVersion {
-                return Err(Fault::ExistingImage);
-            }
-            let mounted = s.mounted().await.map_err(|_| Fault::Disconnected)?;
-            if installed == State::Absent && !mounted && !s.board_visible() {
-                return Err(Fault::SessionSpent);
-            }
-            if installed != State::TrialVersion || !mounted {
-                return Err(Fault::ClipboardMissing);
-            }
+            // run::Ready 的构造已经在同一连接上完成挂载与归属核实。
         } else {
             crate::receipt::Receipt::vacant()?;
         }
@@ -132,7 +139,7 @@ impl Phone for Direct {
             if confirm {
                 crate::document::batch_for(&meta, true)
             } else {
-                crate::document::batch(&meta)
+                incoming_files(&meta, crate::ipc::local().is_some())
             }
         } else {
             None
@@ -374,16 +381,70 @@ pub(crate) async fn fetch_image<T: idevice::ReadWrite>(
         .map_err(|_| Fault::Disconnected)?;
     Ok(media::image_from(s, offer))
 }
-pub async fn run(
-    s: Connected,
+pub(crate) async fn run(
+    s: crate::run::Ready,
     config: Config,
     host: Host,
     state: &Signals,
     owner: Option<crate::receipt::Receipt>,
 ) -> Result<()> {
-    let mut phone =
-        tokio::time::timeout(Duration::from_secs(18), Direct::new(s, config.limit, owner))
-            .await
-            .map_err(|_| Fault::Expired)??;
+    let mut phone = tokio::time::timeout(
+        Duration::from_secs(18),
+        Direct::new(s.into_phone(), config.limit, owner),
+    )
+    .await
+    .map_err(|_| Fault::Expired)??;
     session::run(&mut phone, state, config, host).await
+}
+
+#[cfg(test)]
+mod photo_tests {
+    use super::*;
+    use idevice::core_device::{
+        GENERAL_PASTEBOARD, PasteboardEntry, PasteboardItem, PasteboardPayload, PasteboardSnapshot,
+    };
+    fn photo(index: usize, uti: &str) -> PasteboardItem {
+        let types = vec![uti.to_owned(), media::PHOTO_ID.to_owned()];
+        PasteboardItem {
+            index,
+            data: types
+                .iter()
+                .map(|tag| PasteboardEntry {
+                    uti: tag.to_owned(),
+                    payload: PasteboardPayload::Promised { size: None },
+                })
+                .collect(),
+            types,
+        }
+    }
+    #[test]
+    fn photos_single_is_both_dib_and_jpg_without_reading_identifier() {
+        let mut meta = PasteboardSnapshot {
+            change_count: Some(41),
+            pasteboard_name: Some(GENERAL_PASTEBOARD.to_owned()),
+            items: vec![photo(0, "public.jpeg")],
+        };
+        let picture = media::inspect(&meta).unwrap();
+        assert_eq!(picture.format, media::Format::Jpeg);
+        let batch = incoming_files(&meta, true).unwrap();
+        assert_eq!(batch.revision, picture.revision);
+        assert_eq!(batch.source(0), Some((0, "public.jpeg")));
+        assert_eq!(batch.source(1), None);
+        assert!(batch.files[0].is_image());
+        assert!(incoming_files(&meta, false).is_none());
+        meta.items.push(photo(1, "public.heic"));
+        let many = incoming_files(&meta, true).unwrap();
+        assert!(media::inspect(&meta).is_none());
+        assert_eq!(many.source(0), Some((0, "public.jpeg")));
+        assert_eq!(many.source(1), Some((1, "public.heic")));
+        assert_eq!(many.files.len(), 2);
+        meta.items[1].index = 0;
+        assert!(incoming_files(&meta, true).is_none());
+        meta.items[1] = photo(1, "public.file-url");
+        assert!(incoming_files(&meta, true).is_none());
+        meta.items.truncate(1);
+        meta.pasteboard_name = Some("other".to_owned());
+        assert!(incoming_files(&meta, true).is_none());
+        assert!(media::inspect(&meta).is_none());
+    }
 }

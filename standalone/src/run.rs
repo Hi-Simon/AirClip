@@ -16,6 +16,9 @@ use crate::{
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
+#[path = "retention.rs"]
+pub(crate) mod retention;
+
 const RETRY: Duration = Duration::from_secs(4);
 const MAX_RETRY: Duration = Duration::from_secs(60);
 fn check() -> Result<()> {
@@ -226,6 +229,14 @@ async fn enroll_one(lan: Lan, signals: &Signals) -> Result<()> {
         r=Box::pin(enroll::pair(lan))=>r.map_err(|_|Fault::Trust)
     }
 }
+// 只有本模块能把已核实的同一条连接交给剪贴板引擎。
+pub(crate) struct Ready(crate::endpoint::Connected);
+impl Ready {
+    pub(crate) fn into_phone(self) -> crate::endpoint::Connected {
+        self.0
+    }
+}
+
 async fn stream(
     scope: Scope,
     record: Option<Receipt>,
@@ -233,8 +244,9 @@ async fn stream(
     signals: &Signals,
 ) -> Result<()> {
     check()?;
-    let phone = match existing {
-        Some(phone) if record.is_none() && phone.link.scope.digest == scope.digest => phone,
+    let already_checked = existing.is_some();
+    let mut phone = match existing {
+        Some(phone) if phone.link.scope.digest == scope.digest => phone,
         Some(_) => return Err(Fault::WrongPhone),
         None => device::open(scope).await?,
     };
@@ -243,6 +255,14 @@ async fn stream(
         owner.validate()?;
         if !owner.reusable(scope, ipc::local().is_some()) {
             return Err(Fault::RecoveryPending);
+        }
+        if !already_checked {
+            timeout(
+                Duration::from_secs(18),
+                retention::verify_fresh(&mut phone, owner),
+            )
+            .await
+            .map_err(|_| Fault::Expired)??;
         }
     } else {
         Receipt::vacant()?;
@@ -258,11 +278,19 @@ async fn stream(
             }
         }
     }
+    check()?;
     let _files = Files;
     let _codecs = crate::pixels::CodecSession::begin();
     let win = win::Listener::start().ok_or(Fault::ClipboardOpen)?;
     bridge::attach(win.handle());
-    let result = Box::pin(engine::run(phone, config(), bridge::host, signals, record)).await;
+    let result = Box::pin(engine::run(
+        Ready(phone),
+        config(),
+        bridge::host,
+        signals,
+        record,
+    ))
+    .await;
     drop(win);
     result
 }
@@ -276,6 +304,21 @@ async fn ensure_image(
     let scope = Scope::local(lan.index, None)?;
     if scope.lan != lan {
         return Err(Fault::WirelessBinding);
+    }
+    if ipc::local().is_some() && (live.is_some() || Receipt::vacant().is_err()) {
+        ipc::status("正在核对已配对的 iPhone 和保留的映像", "neutral", "pause");
+        let found = tokio::select! {
+            biased;
+            _=interrupted(signals)=>return Err(Fault::Denied),
+            r=timeout(Duration::from_secs(90),Box::pin(retention::resume(scope, *live)))=>r.map_err(|_|Fault::Expired)??,
+        };
+        if let Some((record, phone)) = found {
+            *live = Some(record);
+            return Ok((scope, Some(record), Some(phone)));
+        }
+        *live = None;
+        check()?;
+        ipc::status("手机已重启或映像已失效，正在自动恢复", "neutral", "pause");
     }
     if live.is_none() {
         ipc::status("正在连接已配对的 iPhone", "neutral", "pause");
@@ -391,7 +434,7 @@ fn issue(code: Fault) -> &'static str {
         Fault::Locked | Fault::LockUnknown => "等待两端解锁",
         Fault::Offline | Fault::Disconnected | Fault::Expired => "等待同一局域网内的已配对 iPhone",
         Fault::RecoveryPending if ipc::local().is_some() => {
-            "临时映像待复核，请在可信网络解锁手机。旧版回执需要原网络"
+            "映像状态待确认。请保持手机解锁，若持续异常请重启手机"
         }
         Fault::RecoveryPending => "待复核映像，请在原网络解锁手机。无法恢复时请重启手机后重试",
         Fault::ClipboardMissing | Fault::ClipboardOpen => "剪贴板服务未就绪，请检查两端状态",
@@ -403,29 +446,14 @@ fn issue(code: Fault) -> &'static str {
 }
 fn cleanup(lan: Lan, live: Option<Receipt>) -> Result<()> {
     let record = Receipt::read()?;
-    // 插件保持宿主指定接口。独立版只允许用户确认的当前接口，并按配对与回执复核。
-    if ipc::local().is_some_and(|h| !(h.permitted)())
-        || (ipc::local().is_none() && record.interface != lan.index)
-        || !gate::plan().network.lan().is_some_and(|l| l == lan)
-    {
+    // 仅保留旧插件宿主的清理约定。桌面版只能从显式解除配对或卸载路径释放映像。
+    let plan = gate::plan();
+    if ipc::local().is_some() || record.interface != lan.index || plan.network.lan() != Some(lan) {
         return Err(Fault::RecoveryPending);
     }
     ipc::status("已停止同步，正在卸载并复核临时映像", "neutral", "");
-    let plan = gate::plan();
-    let selected = if ipc::local().is_some() {
-        let scope = Scope::local(lan.index, None)?;
-        if scope.lan != lan {
-            return Err(Fault::RecoveryPending);
-        }
-        Some(scope)
-    } else {
-        None
-    };
-    recovery::finish_on(live, selected, || {
-        gate::plan() == plan
-            && !plan.radio
-            && interactive().is_ok()
-            && ipc::local().is_none_or(|h| (h.permitted)())
+    recovery::finish_on(live, None, || {
+        gate::plan() == plan && !plan.radio && interactive().is_ok() && ipc::local().is_none()
     })
 }
 fn next_delay(previous: Duration, stable: bool) -> Duration {
@@ -452,6 +480,19 @@ enum Response {
 }
 
 impl Retry {
+    fn after_desktop(&mut self, code: Fault, online: Option<Duration>) -> Response {
+        // 其他工具的映像、手机启动中或服务未就绪都只等待。绝不为加速重连而卸载。
+        match (code, self.after(code, online)) {
+            (Fault::SessionSpent, Response::Pause) => Response::Retry(MAX_RETRY),
+            (Fault::SessionSpent, _) => Response::Retry(Duration::from_millis(900)),
+            (
+                Fault::ClipboardMissing | Fault::RecoveryPending | Fault::ExistingImage,
+                Response::Pause | Response::Recover,
+            ) => Response::Retry(MAX_RETRY),
+            (_, response) => response,
+        }
+    }
+
     fn after(&mut self, code: Fault, online: Option<Duration>) -> Response {
         // 冷启动耗时不计作稳定连接，避免长时间离线后仍按最高频率重试。
         if let Some(age) = online {
@@ -498,7 +539,7 @@ impl Retry {
             Fault::RecoveryPending => return Response::Recover,
             Fault::ImageFailed | Fault::SessionSpent => {
                 // 包括远端重启和载入未确认。仅在独立复核旧回执后允许一次重建。
-                self.installs += 1;
+                self.installs = self.installs.saturating_add(1);
                 if self.installs > 1 {
                     return Response::Pause;
                 }
@@ -509,7 +550,7 @@ impl Retry {
                 };
             }
             Fault::ClipboardMissing => {
-                self.missing += 1;
+                self.missing = self.missing.saturating_add(1);
                 if self.missing > 5 {
                     return Response::Pause;
                 }
@@ -529,7 +570,46 @@ impl Retry {
     }
 }
 
-/// 返回 true 表示桌面入口已停用且没有待复核回执，可以释放工作线程。
+fn work(p: Plan, pending: bool, live: bool, desktop: bool) -> Work {
+    // 映像留在手机上无需 Windows 线程值守。插件保持原策略。
+    next(p, pending && !desktop, live)
+}
+
+fn unlink(plan: Plan) {
+    use retention::Release;
+    ipc::status("正在核实并释放映像，完成后解除本机配对", "neutral", "");
+    let lan = plan.network.lan();
+    let result = retention::release(Release::Unpair, lan, || {
+        gate::plan() == plan
+            && plan.unlink
+            && !plan.enabled
+            && interactive().is_ok()
+            && (lan.is_none() || ipc::local().is_some_and(|h| (h.permitted)()))
+    });
+    gate::commit(|p| {
+        if *p != plan {
+            return false;
+        }
+        p.unlink = false;
+        p.generation = p.generation.wrapping_add(1);
+        true
+    });
+    match result {
+        Ok(()) => ipc::status("已解除本机配对。手机端的记录可在“开发者”中移除。", "ok", ""),
+        Err(Fault::RecoveryPending) => ipc::status(
+            "映像状态未确认，已保留配对。请解锁 iPhone，开启同步完成核实后再解除。",
+            "warn",
+            "",
+        ),
+        Err(_) => ipc::status(
+            "未解除配对。请在可信网络解锁手机后重新操作，原配对已保留。",
+            "warn",
+            "",
+        ),
+    }
+}
+
+/// 返回 true 表示桌面入口可立即释放工作线程，包括保留映像的暂停状态。
 pub fn serve() -> bool {
     let mut live = None;
     let mut epoch = 0;
@@ -541,18 +621,13 @@ pub fn serve() -> bool {
     loop {
         let p = gate::plan();
         if p.exit {
-            // 桌面入口仍有主窗口和网络监控，退出时尽力完成最后一次恢复。
-            // NPP 退出必须遵循宿主的终止期限，未完成时始终保留回执。
-            if let Some(h) = ipc::local()
-                && guard.is_some()
-                && (h.permitted)()
-                && interactive().is_ok()
-                && Receipt::vacant().is_err()
-                && let Some(lan) = p.network.lan()
-            {
-                let _ = cleanup(lan, live);
-            }
             break;
+        }
+        let desktop = ipc::local().is_some();
+        if desktop && p.unlink {
+            drop(guard.take());
+            unlink(p);
+            return true;
         }
         if epoch != p.generation {
             epoch = p.generation;
@@ -562,7 +637,12 @@ pub fn serve() -> bool {
             paused_after_error = None;
         }
         let pending = live.is_some() || Receipt::vacant().is_err();
-        let step = next(p, pending, live.is_some() && paused_after_error.is_none());
+        let step = work(
+            p,
+            pending,
+            live.is_some() && paused_after_error.is_none(),
+            desktop,
+        );
         match step {
             Work::Quit => break,
             Work::Idle => {
@@ -588,7 +668,7 @@ pub fn serve() -> bool {
             _ => (),
         }
         if let Some(reason) = paused_after_error
-            && !pending
+            && (desktop || !pending)
         {
             ipc::status(reason, "warn", "retry");
             drop(guard.take());
@@ -596,9 +676,7 @@ pub fn serve() -> bool {
             continue;
         }
         if ipc::local().is_some_and(|h| !(h.permitted)()) {
-            if !pending {
-                drop(guard.take());
-            }
+            drop(guard.take());
             ipc::status("等待桌面解锁或可信网络恢复", "neutral", "");
             gate::wait(p, None);
             continue;
@@ -623,7 +701,7 @@ pub fn serve() -> bool {
                 )
             }
             // 两个入口都支持网络变更事件。没有候选地址时不重读磁盘、不轮询网卡。
-            if !pending {
+            if desktop || !pending {
                 drop(guard.take())
             }
             gate::wait(
@@ -711,7 +789,15 @@ pub fn serve() -> bool {
             continue;
         }
         let err = result.err().unwrap_or(Fault::Disconnected);
-        match retry.after(err, bridge::online_for()) {
+        let response = if desktop {
+            if matches!(err, Fault::SessionSpent | Fault::RecoveryPending) {
+                live = None;
+            }
+            retry.after_desktop(err, bridge::online_for())
+        } else {
+            retry.after(err, bridge::online_for())
+        };
+        match response {
             Response::Pause => {
                 paused_after_error = Some(issue(err));
             }
@@ -738,6 +824,44 @@ pub fn serve() -> bool {
 mod tests {
     use super::*;
     use crate::gate::Command;
+    #[test]
+    fn desktop_never_cleans_on_normal_transitions() {
+        for enabled in [false, true] {
+            for paused in [false, true] {
+                for live in [false, true] {
+                    let mut p = Plan::default();
+                    p.change(Command::Config(enabled));
+                    p.change(Command::Pause(paused));
+                    assert_eq!(
+                        work(p, true, live, true),
+                        if enabled && !paused {
+                            Work::Connect
+                        } else {
+                            Work::Idle
+                        }
+                    );
+                    p.change(Command::Exit);
+                    assert_eq!(work(p, true, live, true), Work::Quit);
+                }
+            }
+        }
+    }
+    #[test]
+    fn desktop_rechecks_phone_after_sustained_unavailability() {
+        let mut retry = Retry::default();
+        for code in [
+            Fault::ClipboardMissing,
+            Fault::RecoveryPending,
+            Fault::ExistingImage,
+            Fault::SessionSpent,
+        ] {
+            for _ in 0..320 {
+                assert!(
+                    matches!(retry.after_desktop(code, None), Response::Retry(d) if !d.is_zero() && d <= MAX_RETRY)
+                );
+            }
+        }
+    }
     #[test]
     fn default_off_unbind_and_crash_recovery() {
         let mut p = Plan::default();

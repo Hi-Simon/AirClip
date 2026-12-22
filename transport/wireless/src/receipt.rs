@@ -8,16 +8,13 @@ use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
-use windows_sys::{
-    Win32::{
-        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE},
-        Storage::FileSystem::{
-            FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-            MoveFileExW,
-        },
-        System::Threading::CreateMutexW,
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE},
+    Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        MoveFileExW,
     },
-    core::w,
+    System::Threading::CreateMutexW,
 };
 use zeroize::Zeroizing;
 
@@ -32,9 +29,12 @@ const FOUR_HOURS: u64 = 14_400;
 pub struct Exclusive(HANDLE);
 impl Exclusive {
     pub fn take() -> Result<Self> {
-        // SAFETY: 非所有者模式。只借用名称，不等待另一个进程的锁。
-        let raw =
-            unsafe { CreateMutexW(std::ptr::null(), 0, w!("Local\\NekoClip.Wireless.Image.1")) };
+        Self::named("Local\\NekoClip.Wireless.Image.1")
+    }
+    fn named(name: &str) -> Result<Self> {
+        let wide = name.encode_utf16().chain([0]).collect::<Vec<_>>();
+        // SAFETY: 非所有者模式。只借用零结尾名称，不等待另一个进程的锁。
+        let raw = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
         if raw.is_null() {
             return Err(Fault::InUse);
         }
@@ -210,14 +210,12 @@ impl Receipt {
         if live.is_some_and(|v| v != *self) {
             return Err(BAD);
         }
-        if let Some(proof) = self.desktop {
+        if self.desktop.is_some() {
             if !desktop {
                 return Err(BAD);
             }
-            let allowed = self.trusted_rights(scope.image_owner, live, now()?)?;
-            if proof.confirmed || self.binding != scope.digest {
-                return Ok(allowed);
-            }
+            // 预留回执不授予卸载权，即使仍是原网络。可凭两次空结果清掉本地记录。
+            return self.trusted_rights(scope.image_owner, live, now()?);
         }
         Ok(self.may_remove(scope)? || self.owned_by(live, scope.digest))
     }
@@ -232,6 +230,21 @@ impl Receipt {
             self.owned_by(Some(*self), scope.digest)
         }
     }
+    /// 桌面程序只认由同一配对创建的回执。预留回执只能用于核实加载结果。
+    #[allow(dead_code)]
+    pub(crate) fn desktop_owner(&self, scope: Scope) -> bool {
+        self.desktop
+            .is_some_and(|p| p.owner != [0; 32] && p.owner == scope.image_owner)
+    }
+
+    /// 升级助手运行时尚未初始化设备会话。这里只确认记录完整且已提交，不授予设备操作权限。
+    #[allow(dead_code)]
+    pub(crate) fn retained(plain: &[u8]) -> bool {
+        now()
+            .and_then(|clock| Self::decode(plain, clock))
+            .is_ok_and(|r| r.desktop.is_some_and(|p| p.confirmed && p.owner != [0; 32]))
+    }
+
     pub fn vacant() -> Result<()> {
         match path()?.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -475,9 +488,11 @@ mod tests {
     }
     #[test]
     fn handles_are_exclusive_and_release_on_drop() {
-        let first = Exclusive::take().unwrap();
-        assert!(matches!(Exclusive::take(), Err(Fault::InUse)));
+        // 不抢占日常实例的生产互斥体，仍通过完全相同的 Windows 句柄路径检验独占。
+        let name = format!("Local\\AirClip.Test.Image.{}", std::process::id());
+        let first = Exclusive::named(&name).unwrap();
+        assert!(matches!(Exclusive::named(&name), Err(Fault::InUse)));
         drop(first);
-        assert!(Exclusive::take().is_ok());
+        assert!(Exclusive::named(&name).is_ok());
     }
 }

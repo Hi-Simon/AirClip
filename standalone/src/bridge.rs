@@ -326,6 +326,15 @@ pub fn prepare_document() -> Option<u32> {
         (seq == win::version() && document_allowed()).then_some(seq)
     })
 }
+pub fn retry_picture(seq: u32) -> bool {
+    PC.with_borrow_mut(|b| {
+        if seq == 0 || seq != b.versions.baseline || !document_allowed() || win::version() != seq {
+            return false;
+        }
+        b.versions.before(seq);
+        true
+    })
+}
 pub fn authorize_document() -> bool {
     if !document_allowed() {
         return false;

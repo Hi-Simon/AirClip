@@ -219,9 +219,9 @@ impl Record {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn sample() -> Record {
+    pub(crate) fn sample() -> Record {
         let mut key = RpPairingFile::generate("offline");
         key.alt_irk = Some(vec![7; 16]);
         Record {

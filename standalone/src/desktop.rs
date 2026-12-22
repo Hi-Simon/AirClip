@@ -64,6 +64,7 @@ unsafe extern "C" {
     fn nc_route_epoch() -> u64;
     fn nc_status(text: *const u16, tone: u32);
     fn nc_done(pending: u32);
+    fn nc_release_for_uninstall(callback: Action, mode: u32) -> u32;
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -107,6 +108,7 @@ const QUIT: u32 = 10;
 const SNAPSHOT: u32 = 11;
 const IDLE: u32 = 12;
 const FORGET_ALL: u32 = 13;
+const UNPAIR: u32 = 14;
 const FORGET_BASE: u32 = 0x100;
 const FORGET_END: u32 = FORGET_BASE + settings::MAX_NETWORKS as u32 - 1;
 const ERROR: u32 = 0x8000;
@@ -116,7 +118,18 @@ const PAUSED: u32 = 4;
 const ONLINE: u32 = 8;
 const TRUSTED: u32 = 16;
 const PAIRED: u32 = 32;
-const PENDING: u32 = 64;
+const HAS_RECEIPT: u32 = 64;
+const UNPAIRING: u32 = 128;
+const DOMAIN: &[u8] = b"NekoClip/Desktop/Pair/1";
+
+fn retained_image(cipher: &[u8]) -> bool {
+    vault::protect(cipher, false, DOMAIN).is_ok_and(|plain| Receipt::retained(&plain))
+}
+
+fn upgrade_safe() -> bool {
+    DATA.get()
+        .is_some_and(|data| update::storage::can_install(data))
+}
 
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 fn permitted() -> bool {
@@ -193,7 +206,10 @@ impl Window {
             flags |= PAIRED
         }
         if Receipt::vacant().is_err() {
-            flags |= PENDING
+            flags |= HAS_RECEIPT;
+        }
+        if gate::plan().unlink {
+            flags |= UNPAIRING;
         }
         flags
     }
@@ -210,7 +226,7 @@ impl Window {
                 }
                 next.trust(self.route.hash, &self.label)?;
             }
-            DISABLE => {
+            DISABLE | UNPAIR => {
                 next.enabled = false;
                 next.paused = false;
             }
@@ -254,6 +270,12 @@ impl Window {
     }
     fn apply_resolved(&mut self, action: u32, current: Current) -> Check<()> {
         let data = DATA.get().ok_or("设置目录不可用")?;
+        if gate::plan().unlink && action != NETWORK {
+            return Err("正在解除配对，请等待操作完成");
+        }
+        if action == UNPAIR && !paired() {
+            return Err("当前没有可解除的本机配对");
+        }
         if action != NETWORK || current.hash != self.route.hash {
             ipc::invalidate_status();
         }
@@ -284,6 +306,11 @@ impl Window {
             let previous = EPOCH.swap(epoch, Ordering::AcqRel);
             p.configured = true;
             p.enabled = self.prefs.enabled;
+            p.unlink = match action {
+                UNPAIR => result.is_ok() && !p.enabled,
+                NETWORK => old.unlink && previous == epoch && old.network == self.route.network,
+                _ => false,
+            };
             p.paused = self.prefs.paused && self.prefs.enabled;
             p.files = self.prefs.files && self.prefs.enabled;
             p.network = if trusted {
@@ -334,7 +361,7 @@ fn start() -> Check<()> {
     DATA.set(settings::location()?)
         .map_err(|_| "数据目录重复初始化")?;
     vault::DESKTOP_DOMAIN
-        .set(b"NekoClip/Desktop/Pair/1")
+        .set(DOMAIN)
         .map_err(|_| "重复的桌面入口")?;
     if !ipc::install(ipc::LocalHost {
         status,
@@ -360,13 +387,12 @@ fn worker(reap: bool) -> Check<()> {
         return Ok(());
     }
     let plan = gate::plan();
-    let pending = Receipt::vacant().is_err();
     if plan.exit {
         // SAFETY: 当前没有工作线程，直接通知窗口结束本次消息循环。
-        unsafe { nc_done(u32::from(pending)) }
+        unsafe { nc_done(u32::from(!upgrade_safe())) }
         return Ok(());
     }
-    if !permitted() || ((!plan.enabled || plan.paused) && !pending) {
+    if !plan.unlink && (!permitted() || !plan.enabled || plan.paused) {
         return Ok(());
     }
     let engine = thread::Builder::new()
@@ -380,7 +406,7 @@ fn worker(reap: bool) -> Check<()> {
                     RESTING.store(true, Ordering::Release);
                     3
                 }
-                Ok(false) if gate::plan().exit => u32::from(Receipt::vacant().is_err()),
+                Ok(false) if gate::plan().exit => u32::from(!upgrade_safe()),
                 _ => 2,
             };
             // SAFETY: 只投递数字状态。窗口在主线程销毁。
@@ -462,11 +488,79 @@ extern "C" fn tray_check(action: u32, route: *const Route) -> u32 {
         .and_then(Current::resolve);
     if current.is_some() { ONLINE } else { 0 }
 }
+// 从卸载程序进入时，不初始化剪贴板、配对广播、更新线程或普通同步引擎。
+const RELEASED: u32 = 42;
+extern "C" fn uninstall_step(step: u32, route: *const Route) -> u32 {
+    std::panic::catch_unwind(|| {
+        if step == 0 {
+            return if Receipt::vacant().is_ok() {
+                RELEASED
+            } else {
+                1
+            };
+        }
+        // SAFETY: 仅由 nc_release_for_uninstall 同步调用，Route 持续到回调返回。
+        let input = unsafe { route.as_ref() }.copied().unwrap_or_default();
+        let Some(current) = Current::resolve(input) else {
+            return 0;
+        };
+        let trusted = || {
+            let Some(dir) = DATA.get() else {
+                return false;
+            };
+            Settings::load(dir).is_ok_and(|prefs| current.trusted(&prefs))
+        };
+        if step != 1 || !trusted() {
+            return 0;
+        }
+        // 无线认证与映像复核使用和正常同步相同的栈预算。只在卸载确实需要连手机时创建。
+        let finished = thread::Builder::new()
+            .name("airclip-release".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                run::retention::release(
+                    run::retention::Release::Uninstall,
+                    current.network.lan(),
+                    || {
+                        // SAFETY: 对卸载期间的本机网络变更计数作只读检查。
+                        current.epoch == unsafe { nc_route_epoch() } && crate::interactive().is_ok()
+                    },
+                )
+            })
+            .is_ok_and(|handle| matches!(handle.join(), Ok(Ok(()))));
+        if finished { RELEASED } else { 0 }
+    })
+    .unwrap_or(0)
+}
+
+fn uninstall(mode: u32) -> ! {
+    let dir = settings::location();
+    if !ordinary()
+        || dir.is_err()
+        || DATA.set(dir.unwrap_or_default()).is_err()
+        || vault::DESKTOP_DOMAIN.set(DOMAIN).is_err()
+    {
+        std::process::exit(1);
+    }
+    // SAFETY: 本线程上同步完成身份核对与回调，返回后不留任何设备连接。
+    let rc = unsafe { nc_release_for_uninstall(uninstall_step, mode) };
+    std::process::exit(rc as i32)
+}
+
 pub fn desktop_main() {
     std::panic::set_hook(Box::new(|_| {}));
     let mut args = std::env::args_os().skip(1);
     let arg = args.next();
-    if !ordinary() || args.next().is_some() {
+    let extra = args.next().is_some();
+    if !extra {
+        match arg.as_deref().and_then(|s| s.to_str()) {
+            Some("--release-for-uninstall") => uninstall(0),
+            Some("--release-for-uninstall-quiet") => uninstall(1),
+            Some("--uninstall") => uninstall(2),
+            _ => {}
+        }
+    }
+    if !ordinary() || extra {
         fail("请以普通 Windows 用户启动 AirClip.exe。");
         return;
     }
@@ -502,7 +596,7 @@ pub fn desktop_main() {
         let _ = handle.join();
     }
     if !diagnose {
-        update::stop(rc == 2 && Receipt::vacant().is_ok());
+        update::stop(rc == 2 && upgrade_safe());
     }
     if !matches!(rc, 0 | 2) {
         fail("创建窗口或网络监控失败，请重新启动独立版。")
@@ -512,6 +606,26 @@ pub fn desktop_main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn update_helper_checks_only_the_isolated_receipt() {
+        let Some(pid) = std::env::var("AIRCLIP_TEST_RECEIPT_PARENT")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+        else {
+            return;
+        };
+        let dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("nc-gate-{pid}"))
+            .join("Desktop/v1");
+        assert!(DATA.get().is_none() && vault::DESKTOP_DOMAIN.get().is_none());
+        assert!(dir.join("wireless-ddi.pending").is_file());
+        assert!(update::storage::can_install(&dir));
+        assert!(DATA.get().is_none() && vault::DESKTOP_DOMAIN.get().is_none());
+    }
+
     #[test]
     fn offline_window_switches() {
         // 单独进程，使一次性初始化的 gate 和 IPC 不会污染插件回放。
@@ -536,6 +650,7 @@ mod tests {
         std::fs::create_dir(&scratch).unwrap();
         let dir = scratch.join("Desktop/v1");
         DATA.set(dir.clone()).unwrap();
+        vault::DESKTOP_DOMAIN.set(DOMAIN).unwrap();
         gate::init(Network::default());
         assert!(ipc::install(ipc::LocalHost {
             status: |_, _, _| {},
@@ -616,11 +731,45 @@ mod tests {
             let pending = Receipt::reserve_for(a, ticket, true).unwrap();
             assert!(Receipt::reserve_for(a, ticket, true).is_err());
             assert!(pending.validate().is_ok());
+            assert!(!upgrade_safe());
             assert!(!pending.reusable(a, true) && !pending.reusable(b, true));
             assert_eq!(pending.release_rights(b, None, true), Ok(false));
+            assert_eq!(pending.release_rights(a, None, true), Ok(false));
             let ready = pending.confirm().unwrap();
             assert!(pending.validate().is_err() && pending.clear().is_err());
             assert!(ready.validate().is_ok() && ready.confirm().is_err());
+            assert!(upgrade_safe() && ready.desktop_owner(b) && !ready.desktop_owner(other));
+            let path = dir.join("wireless-ddi.pending");
+            let sealed = std::fs::read(&path).unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "desktop::tests::update_helper_checks_only_the_isolated_receipt",
+                ])
+                .env(
+                    "AIRCLIP_TEST_RECEIPT_PARENT",
+                    std::process::id().to_string(),
+                )
+                .status()
+                .unwrap();
+            assert!(child.success());
+            let mut corrupted = sealed.clone();
+            *corrupted.last_mut().unwrap() ^= 1;
+            assert!(!retained_image(&corrupted));
+            let plain = vault::protect(&sealed, false, DOMAIN).unwrap();
+            let plugin = vault::protect(&plain, true, crate::PAIR_STORE.0).unwrap();
+            assert!(!retained_image(&plugin));
+            for action in [ENABLE, PAUSE, RESUME, DISABLE] {
+                window.apply_resolved(action, route).unwrap();
+                if matches!(action, PAUSE | DISABLE) {
+                    worker(true).unwrap();
+                    assert!(WORKER.lock().unwrap().is_none());
+                    assert!(run::serve());
+                }
+                assert_eq!(std::fs::read(&path).unwrap(), sealed);
+            }
+            assert!(window.apply_resolved(UNPAIR, route).is_err());
+            assert!(ready.validate().is_ok());
             assert!(
                 ready.reusable(b, true)
                     && !ready.reusable(b, false)
@@ -633,15 +782,33 @@ mod tests {
             ready.clear().unwrap();
             let prior = Receipt::reserve_for(a, ticket, false).unwrap();
             assert!(!prior.reusable(b, true) && !prior.reusable(b, false));
+            assert!(!upgrade_safe());
             assert!(prior.release_rights(b, Some(prior), true).is_err());
             prior.clear().unwrap();
         }
+        run::retention::offline_release_checks(a);
+        vault::tests::sample().save().unwrap();
+        window.apply_resolved(ENABLE, route).unwrap();
+        window.apply_resolved(UNPAIR, route).unwrap();
+        assert!(gate::plan().unlink && !gate::plan().eligible());
+        assert!(!Settings::load(&dir).unwrap().enabled);
+        assert!(window.apply_resolved(ENABLE, route).is_err());
+        window.apply_resolved(NETWORK, Current::default()).unwrap();
+        assert!(!gate::plan().unlink && paired());
+        std::fs::remove_file(vault::path().unwrap()).unwrap();
         assert!(window.apply_resolved(FORGET_END, route).is_err());
         window.apply_resolved(FORGET_ALL, route).unwrap();
         assert!(!permitted() && !gate::plan().enabled);
         assert!(Settings::load(&dir).unwrap().networks.is_empty());
+        let ready = Receipt::reserve_for(a, None, true)
+            .unwrap()
+            .confirm()
+            .unwrap();
         gate::quit();
         worker(false).unwrap();
+        assert!(!run::serve());
+        assert!(upgrade_safe() && ready.validate().is_ok());
+        ready.clear().unwrap();
         std::fs::remove_file(dir.join(settings::FILE)).unwrap();
         std::fs::remove_dir(&dir).unwrap();
         std::fs::remove_dir(dir.parent().unwrap()).unwrap();

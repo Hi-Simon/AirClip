@@ -380,7 +380,9 @@ impl Sync {
                     self.ticket = Ticket::offer(doc, seq, bridge::document_allowed).await;
                     if let Some(t) = self.ticket.as_ref().filter(|t| bridge::own_document(t)) {
                         crate::ipc::item_status(
-                            if t.batch.notes {
+                            if offer.is_some() && crate::ipc::local().is_some() {
+                                "已登记照片 · 可在画图或文件夹中重复粘贴"
+                            } else if t.batch.notes {
                                 "已登记备忘录附件 · 可在资源管理器粘贴，内容可能经转换"
                             } else {
                                 "已登记文件 · 可在资源管理器重复粘贴"
@@ -390,6 +392,13 @@ impl Sync {
                         );
                     } else {
                         self.ticket = None;
+                        // 本次 OLE 登记未发生且本机没有新复制时，仍可只提供图片。
+                        if let Some(picture) = offer
+                            && crate::ipc::local().is_some()
+                            && bridge::retry_picture(seq)
+                        {
+                            return bridge::announce_picture(picture);
+                        }
                         crate::ipc::item_status(
                             if crate::ipc::local().is_some() {
                                 "未登记文件 · 请确认桌面已解锁，再重新复制"

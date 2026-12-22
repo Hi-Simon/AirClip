@@ -295,20 +295,33 @@ impl<'a> Decoder<'a> {
         })
     }
     pub fn render(&self, out: &mut [u8]) -> Option<()> {
-        let Self {
-            input,
-            codec,
-            w,
-            h,
-            len,
-        } = *self;
-        if out.len() != len {
+        if out.len() != self.len {
             return None;
         }
-        write_header(out, w as usize, h as usize);
+        write_header(out, self.w as usize, self.h as usize);
+        self.render_pixels(&mut out[HEADER..])
+    }
+    // 有些编辑器只请求 40 字节头的 CF_DIB。直接解码到它的目标内存，不复制整帧。
+    pub(crate) fn dib_len(&self) -> usize {
+        self.len - HEADER + 40
+    }
+    pub(crate) fn render_dib(&self, out: &mut [u8]) -> Option<()> {
+        if out.len() != self.dib_len() {
+            return None;
+        }
+        let mut header = [0u8; HEADER];
+        write_header(&mut header, self.w as usize, self.h as usize);
+        out[..40].copy_from_slice(&header[..40]);
+        put(out, 0, 40);
+        put(out, 16, 0); // BI_RGB
+        self.render_pixels(&mut out[40..])
+    }
+    fn render_pixels(&self, dst: &mut [u8]) -> Option<()> {
+        let Self {
+            input, codec, w, h, ..
+        } = *self;
         let len = input.len();
         let (mut x, mut y) = (0, 0);
-        let dst = &mut out[HEADER..];
         if unsafe {
             nc_decode(
                 input.as_ptr(),
@@ -338,6 +351,43 @@ pub fn decode(input: &[u8], jpeg: bool) -> Option<Bytes> {
 fn normalize(src: &[u8]) -> Option<Bytes> {
     normalize_owned(Bytes::new(src.to_vec()))
 }
+// WPF 的文件列表 + Bitmap 经 OLE 合成 DIBV5 时，标准头之后还可能多出一组 RGB 掩码。
+// 只对这种来源、完整匹配的头与长度去掉多出的 12 字节；分两段复制，避免整图二次搬移。
+// 同次生成的旧式 DIB 可能保留重复掩码却截短末尾像素，不用它覆盖可用的 DIBV5。
+pub(crate) fn bitmap_parts(src: &[u8]) -> Option<(&[u8], &[u8])> {
+    let base = match u32at(src, 0)? {
+        124 if u32at(src, 52)? == 0 => 124,
+        40 => 52,
+        _ => return Some((src, &[])),
+    };
+    if u32at(src, 12)? != 0x200001
+        || u32at(src, 16)? != 3
+        || u32at(src, 32)? != 0
+        || !MASKS[..3]
+            .iter()
+            .enumerate()
+            .all(|(i, &m)| u32at(src, 40 + i * 4) == Some(m))
+    {
+        return Some((src, &[]));
+    }
+    let size = extent(
+        u32at(src, 4)? as usize,
+        (u32at(src, 8)? as i32).unsigned_abs() as usize,
+    )?;
+    if u32at(src, 20)? as usize != size {
+        return Some((src, &[]));
+    }
+    let (header, rest) = src.split_at_checked(base)?;
+    let masks = &src[40..52];
+    if rest.len() == size + 12 && rest.starts_with(masks) {
+        return Some((header, &rest[12..]));
+    }
+    if base == 52 && rest.len() == size && rest.starts_with(&masks[..12.min(size)]) {
+        return None;
+    }
+    Some((src, &[]))
+}
+
 pub fn normalize_owned(mut out: Bytes) -> Option<Bytes> {
     let src = &out[..];
     if src.len() > MAX_DIB {
@@ -564,6 +614,41 @@ mod tests {
                 assert_eq!(png[25], if a == 255 { 2 } else { 6 });
                 assert_eq!(decode(&png, false).unwrap(), src);
             }
+        }
+    }
+    #[test]
+    fn wpf_bitmap_and_drop_list_keep_first_and_last_pixels() {
+        // 非交互窗口站中，WPF SetFileDropList + SetImage + SetDataObject(true) 的两组人工像素。
+        for (v5, dib, expected) in [
+            (
+                "7C0000000200000001000000010020000300000008000000000000000000000000000000000000000000FF0000FF0000FF0000000000000042475273000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000FF0000FF0000FF0000000A1E32FF646E78FF",
+                "280000000200000001000000010020000300000008000000000000000000000000000000000000000000FF0000FF0000FF0000000000FF0000FF0000",
+                "0A1E32FF646E78FF",
+            ),
+            (
+                "7C0000000300000002000000010020000300000018000000000000000000000000000000000000000000FF0000FF0000FF0000000000000042475273000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000FF0000FF0000FF0000001F2123FF6E7378FF2C2B2AFF0A1E32FF646E78FF14283CFF",
+                "280000000300000002000000010020000300000018000000000000000000000000000000000000000000FF0000FF0000FF0000000000FF0000FF0000FF0000001F2123FF6E7378FF2C2B2AFF",
+                "0A1E32FF646E78FF14283CFF1F2123FF6E7378FF2C2B2AFF",
+            ),
+        ] {
+            let bytes = |s: &str| {
+                (0..s.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                    .collect::<Vec<u8>>()
+            };
+            let data = bytes(v5);
+            let (head, body) = bitmap_parts(&data).unwrap();
+            assert_eq!(head.len(), HEADER);
+            let original = [head, body].concat();
+            let plain = bitmap_parts(&original).unwrap();
+            assert_eq!(plain.0, original.as_slice());
+            assert!(plain.1.is_empty());
+            let image = normalize(&original).unwrap();
+            let png = encode(image).unwrap();
+            let rendered = decode(&png, false).unwrap();
+            assert_eq!(&rendered[HEADER..], bytes(expected).as_slice());
+            assert!(bitmap_parts(&bytes(dib)).is_none());
         }
     }
     #[test]

@@ -17,6 +17,7 @@
 #include "network.h"
 #include "panel.h"
 #include "desktop/login.h"
+#include "desktop/uninstall.h"
 #include "desktop/update.h"
 #include "desktop/about.h"
 
@@ -27,7 +28,7 @@ constexpr wchar_t windowClass[]=L"NekoClip.Desktop.Panel.v1";
 constexpr wchar_t checkClass[]=L"NekoClip.Desktop.Check.v1";
 constexpr UINT trayEvent=WM_APP+31,update=WM_APP+32,finished=WM_APP+33;
 constexpr UINT refreshTimer=54,missingTimer=55,monitorTimer=56;
-enum Request:UINT{Init,Refresh,Enable,Disable,FilesOn,FilesOff,Pause,Resume,Retry,Trust,Quit,Snapshot,Idle,ForgetAll,ForgetBase=0x100,ForgetLast=0x11f};
+enum Request:UINT{Init,Refresh,Enable,Disable,FilesOn,FilesOff,Pause,Resume,Retry,Trust,Quit,Snapshot,Idle,ForgetAll,Unpair,ForgetBase=0x100,ForgetLast=0x11f};
 using Known=unsigned(*)(UINT,wchar_t*,UINT);
 using Command=unsigned(*)(UINT,const network::Route*);
 struct Inbox {
@@ -156,13 +157,15 @@ struct App {
         }
         AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
         if(!state.diagnostic)AppendMenuW(popup,MF_STRING,upgrades,state.staged()?L"关于 AirClip（更新已就绪）":L"关于 AirClip");
+        if(state.has(paired)&&!state.has(unpairing)&&!state.diagnostic)
+            AppendMenuW(popup,MF_STRING,4002,L"解除 iPhone 配对…");
         AppendMenuW(popup,MF_STRING,quit,L"退出");
         POINT at{};GetCursorPos(&at);
         SetForegroundWindow(main);
         int id=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_RIGHTBUTTON,at.x,at.y,0,main,nullptr);
         DestroyMenu(popup);
         PostMessageW(main,WM_NULL,0,0);
-        if(id==4001)restore();else if(id)click(id);
+        if(id==4001)restore();else if(id==4002)unpairPhone();else if(id)click(id);
     }
     bool sync(Request reason){
         if(state.closing||(!initialized&&reason!=Init))return true;
@@ -186,7 +189,7 @@ struct App {
             state.detail.clear();state.tone=0;
         }
         // 网络中心可能比 DHCP 晚就绪。仅在缺少配置时低频复查。
-        if(!state.has(online)&&state.monitoring&&!state.locked&&(state.has(enabled|pending)||IsWindowVisible(main)))
+        if(!state.has(online)&&state.monitoring&&!state.locked&&((state.has(enabled)&&!state.has(paused))||IsWindowVisible(main)))
             SetTimer(main,missingTimer,15000,nullptr);
         else KillTimer(main,missingTimer);
         redraw();return true;
@@ -216,6 +219,15 @@ struct App {
         if(confirm(L"将以下网络加入可信列表吗？\n\n"+state.network+
             L"\n\n开启同步时，返回任一已确认网络会自动连接已配对的手机。已有记录保持不变。"))sync(Trust);
     }
+    void unpairPhone(){
+        if(state.closing||modal||state.diagnostic||state.locked||!state.has(paired)||state.has(unpairing))return;
+        if(state.has(imageRecord)&&!state.has(trusted)){
+            MessageBoxW(main,L"请先在可信局域网解锁 iPhone，以便核实并释放本机加载的映像。",title,MB_OK|MB_ICONINFORMATION);
+            return;
+        }
+        if(confirm(L"解除这部 iPhone 在 AirClip 中的配对吗？\n\n将关闭同步，核实并卸载 AirClip 加载的映像，然后删除本机配对。无法核实时保留配对。下次使用需要重新输入配对码。\n\n如需移除手机上的记录，请在 iPhone「设置 → 开发者 → 配对的电脑」中操作。",state.has(imageRecord)))
+            sync(Unpair);
+    }
     void manage(){
         if(state.closing||modal)return;
         const auto popup=CreatePopupMenu();
@@ -243,6 +255,10 @@ struct App {
             AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
             AppendMenuW(popup,MF_STRING,ForgetAll,L"移除全部可信网络…");
         }
+        if(state.has(paired)){
+            AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(popup,MF_STRING,Unpair,L"解除 iPhone 配对…");
+        }
         RECT r{};GetWindowRect(GetDlgItem(main,networks),&r);
         modal=true;
         UINT id=TrackPopupMenu(popup,TPM_RETURNCMD|TPM_RIGHTALIGN|TPM_RIGHTBUTTON,r.right,r.bottom,0,main,nullptr);
@@ -250,6 +266,7 @@ struct App {
         DestroyMenu(popup);
         if(!id||state.closing)return;
         if(id==Trust){trustCurrent();return;}
+        if(id==Unpair){unpairPhone();return;}
         bool all=id==ForgetAll;
         if(!all && (id<ForgetBase || id>ForgetLast))return;
         wchar_t name[49]{};
@@ -257,8 +274,8 @@ struct App {
         if(!all&&!which)return;
         std::wstring prompt=all?L"移除全部可信网络并关闭同步吗？":
             L"移除已保存的网络 "+std::to_wstring(id-ForgetBase+1)+L"  "+name+L" 吗？";
-        if((which==2||all)&&state.has(pending))
-            prompt+=L"\n\n仍有临时映像待复核。建议先关闭同步并等待完成。移除后须回到可信网络才能处理。";
+        if((which==2||all)&&state.has(imageRecord))
+            prompt+=L"\n\n此操作会保留开发者映像。以后解除配对时需要连接可信网络。";
         if(confirm(prompt+L"\n\n移除后不会在该网络自动连接。手机配对保留。",false))
             sync(static_cast<Request>(id));
     }
@@ -282,7 +299,7 @@ struct App {
         if(state.diagnostic||state.closing||state.locked||modal||!info.active())return;
         if(id==software::restart&&state.staged()&&!state.checking()){
             modal=true;
-            const bool yes=MessageBoxW(main,L"现在安装已验证的独立版更新吗？\n\n请先完成文件粘贴。程序会停止同步，复核临时映像后再重启。手机配对、可信网络和开关设置都会保留。",
+            const bool yes=MessageBoxW(main,L"现在安装已验证的独立版更新吗？\n\n请先完成文件粘贴。程序会停止同步并重启。映像、手机配对、可信网络和开关设置都会保留。",
                 L"AirClip · 版本更新",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES;
             modal=false;
             if(yes&&!state.closing&&!state.locked&&state.staged()&&info.active()){
@@ -329,7 +346,7 @@ struct App {
             else if(confirm(L"只在本人可信的局域网启用。当前网络为\n"+state.network+
                 L"\n\n首次配对需要 iPhone 开发者模式。开发配对的访问范围大于剪贴板。"
                 L"自动识别 iOS 版本。缺少资源时从 GitHub 社区仓库 DeveloperDiskImage 和 Apple 证书仓库下载约 17 MiB。仅在有权使用时开启。"
-                L"按需向 Apple 提交设备签名信息，临时加载开发者映像。"
+                L"按需向 Apple 提交设备签名信息并加载开发者映像。暂停、退出和升级会保留映像，主动解除配对或卸载时才会释放。"
                 L"\n\n两端解锁时自动双向替换新复制的纯文本、富文本和图片。未标记的密码、验证码和截图也可能同步。原图和内嵌图片可能包含拍摄位置等元数据。"
                 L"以后回到已确认的可信网络会自动重连。关闭同步保留配对。\n\n确认开启吗？"))sync(Enable);
             break;
@@ -484,8 +501,9 @@ struct App {
             if(wp==3){state.flags=command(Idle,&route);redraw();return 0;}
             if(!state.closing&&wp!=2)return 0;
             restartSafe=restartRequested&&wp==0;
-            if(wp)MessageBoxW(main,wp==1?
-                L"已停止同步，仍有临时映像待复核。下次启动时请连接可信网络并解锁 iPhone。":
+            // 载入途中直接退出时保留预留记录。只在本次更新需要推迟时提示。
+            if(wp==2||(wp==1&&restartRequested))MessageBoxW(main,wp==1?
+                L"同步已停止，映像记录尚未确认。下次请在可信网络解锁 iPhone，开启同步后再更新。":
                 L"同步服务已意外停止，独立版将退出。",title,MB_OK|MB_ICONWARNING);
             DestroyWindow(main);return 0;
         }
@@ -554,6 +572,7 @@ extern "C" int nc_window(Command callback,const wchar_t* version,Known names,uns
     if(background!=2&&upgrade&&(upgrade((mode>=4?12u:10u)+background,nullptr,0)&16)){
         CloseHandle(single);return 0;
     }
+    if(!probe&&background!=2)removal::migrate();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     int rc=1;ULONG_PTR token{};
     if(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))){

@@ -33,7 +33,7 @@ Var portable
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "请先在 AirClip 中关闭同步，等手机的临时映像卸载复核完毕，再退出程序。卸载仅移除本版程序、快捷方式和安装记录，保留配对及个人设置，仅清理指向此路径的登录项。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "请先从托盘退出 AirClip。如有映像记录，请在同一可信网络解锁 iPhone。卸载前将核实并释放 AirClip 加载的映像，失败时保留安装以便重试。卸载会保留配对与个人设置。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -113,6 +113,8 @@ create:
   File "${SRC}\licenses\dependencies.txt"
   SetOutPath "$INSTDIR"
   WriteINIStr "$INSTDIR\AirClip.install" "AirClip" "Package" "Desktop-stable-1"
+  WriteINIStr "$INSTDIR\AirClip.install" "AirClip" "ReleaseImage" "1"
+  WriteINIStr "$INSTDIR\AirClip.install" "AirClip" "Portable" "$portable"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   IfErrors failed
   ${If} $portable == 0
@@ -157,9 +159,32 @@ ok_dir:
   !macroend
   !insertmacro Guard "$INSTDIR"
   !insertmacro Guard "$INSTDIR\licenses"
+  !insertmacro Guard "$INSTDIR\AirClip.exe"
+  !insertmacro Guard "$INSTDIR\AirClip.install"
   !insertmacro Guard "$INSTDIR\.airclip-update"
 FunctionEnd
 Section "Uninstall"
+  ; 仅处理正式安装。测试解包和便携副本不能连接用户的手机，也不能清理其他安装。
+  ReadINIStr $0 "$INSTDIR\AirClip.install" "AirClip" "Portable"
+  ReadRegStr $1 HKCU "${UNKEY}" "InstallLocation"
+  StrCmp $1 "$INSTDIR" release_image
+  StrCmp $0 "1" release_done release_failed
+release_image:
+  ClearErrors
+  StrCpy $2 0
+  IfSilent release_quiet
+  ExecWait '"$INSTDIR\AirClip.exe" --release-for-uninstall' $2
+  Goto release_check
+release_quiet:
+  ExecWait '"$INSTDIR\AirClip.exe" --release-for-uninstall-quiet' $2
+release_check:
+  IfErrors release_failed
+  StrCmp $2 "42" release_done
+release_failed:
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "尚未释放映像，已保留原安装与配对。请先从托盘退出 AirClip，在同一可信网络解锁手机，再重试。若已取消，可关闭卸载程序。" /SD IDCANCEL IDRETRY release_image
+  SetErrorLevel 15
+  Abort
+release_done:
   ClearErrors
   Delete "$INSTDIR\AirClip.exe"
   IfFileExists "$INSTDIR\AirClip.exe" blocked

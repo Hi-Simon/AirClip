@@ -91,11 +91,12 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
     $user="$case/user-data"
     Assert-UpdateFixture ((Start-UpdateFixture 'auto') -eq 5) '下载完成后保留原进程'
     [IO.File]::WriteAllText("$user/wireless-ddi.pending",'pending')
-    Assert-UpdateFixture ((Start-UpdateFixture 'launch') -eq 5) '有临时映像时推迟'
+    Assert-UpdateFixture ((Start-UpdateFixture 'launch') -eq 5) '未确认或损坏的映像回执必须推迟更新'
     Assert-UpdateFixture (![IO.File]::Exists("$case/probe")) '不得提前启动'
-    Remove-Item -LiteralPath "$user/wireless-ddi.pending"
+    [IO.File]::WriteAllText("$user/wireless-ddi.pending",'fixture-confirmed-only')
     Assert-UpdateFixture ((Start-UpdateFixture 'tray') -eq 16) '自动升级交接'
     Test-UpdatedFixture '8.1.2 --after-update-tray 1' $new
+    Assert-UpdateFixture ([IO.File]::ReadAllText("$user/wireless-ddi.pending") -ceq 'fixture-confirmed-only') '保留已确认映像凭据'
     $case=New-UpdateFixture '手动安装'
     $app="$case/安装 目录"
     $user="$case/user-data"
@@ -123,7 +124,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
     Assert-UpdateFixture (![IO.File]::Exists($file) -and ![IO.File]::Exists("$case/probe")) '隔离失败包'
     $leftOver=@(Get-Process -Name 'apply','AirClip' -ErrorAction SilentlyContinue | Where-Object {$_.Path -and $_.Path.StartsWith("$lab\",[StringComparison]::OrdinalIgnoreCase)})
     Assert-UpdateFixture ($leftOver.Count -eq 0) '更新进程未退出'
-    [pscustomobject]@{旧版='8.1.1';新版='8.1.2';离线模拟发布=$true;自动更新=$true;手动更新=$true;托盘重启=$true;映像推迟=$true;篡改拒绝=$true;启动回滚=$true;保留设置=$true;残留进程=0}
+    [pscustomobject]@{旧版='8.1.1';新版='8.1.2';离线模拟发布=$true;自动更新=$true;手动更新=$true;托盘重启=$true;未确认回执推迟=$true;已确认回执保留=$true;篡改拒绝=$true;启动回滚=$true;保留设置=$true;残留进程=0}
 } finally {
     $issuer.Dispose()
     if ([IO.Path]::GetDirectoryName($lab) -ceq $target -and [IO.Path]::GetFileName($lab) -cmatch '^upgrade-lab-[0-9a-f]{32}$' -and (Test-Path -LiteralPath $lab)){

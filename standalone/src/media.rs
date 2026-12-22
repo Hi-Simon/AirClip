@@ -43,6 +43,46 @@ pub struct Offer {
     pub format: Format,
     pub size: Option<usize>,
 }
+pub(crate) const PHOTO_ID: &str = "com.apple.mobileslideshow.asset.localidentifier";
+// 「照片 → 拷贝照片」的内部标识仅用于识别这个组合，绝不作为内容来源。
+// 两个不同的承诺必须恰好对应两个声明。只向设备索取公开图像。
+pub(crate) fn photo_item(
+    item: &idevice::core_device::PasteboardItem,
+) -> Option<(Format, Option<usize>)> {
+    let [a, b] = item.types.as_slice() else {
+        return None;
+    };
+    let public = match (a.as_str(), b.as_str()) {
+        (PHOTO_ID, other) | (other, PHOTO_ID) => other,
+        _ => return None,
+    };
+    let format = match public {
+        "public.jpeg" => Format::Jpeg,
+        "public.png" => Format::Png,
+        "public.heic" => Format::Heic,
+        "public.heif" => Format::Heif,
+        "com.compuserve.gif" => Format::Gif,
+        _ => return None,
+    };
+    let [x, y] = item.data.as_slice() else {
+        return None;
+    };
+    let (image, id) = if x.uti == public { (x, y) } else { (y, x) };
+    if image.uti != public
+        || id.uti != PHOTO_ID
+        || !matches!(id.payload, Payload::Promised { size } if size.is_none_or(|n| (0..=MAX_WIRE as i64).contains(&n)))
+    {
+        return None;
+    }
+    let size = match image.payload {
+        Payload::Promised { size: None } => None,
+        Payload::Promised { size: Some(n) } if (1..=MAX_WIRE as i64).contains(&n) => {
+            Some(n as usize)
+        }
+        _ => return None,
+    };
+    Some((format, size))
+}
 pub fn inspect(s: &PasteboardSnapshot) -> Option<Offer> {
     let revision = s.change_count.filter(|r| *r >= 0)?;
     if s.pasteboard_name
@@ -60,6 +100,13 @@ pub fn inspect(s: &PasteboardSnapshot) -> Option<Offer> {
         || item.data.len() > item.types.len()
     {
         return None;
+    }
+    if let Some((format, size)) = photo_item(item) {
+        return Some(Offer {
+            revision,
+            format,
+            size,
+        });
     }
     const NOTE: &str = "com.apple.notes.richtext";
     let notes = item.types.len() == 2
@@ -188,6 +235,49 @@ mod tests {
                     .collect(),
             }],
         }
+    }
+    #[test]
+    fn photos_exposes_only_one_public_image() {
+        for format in [
+            Format::Jpeg,
+            Format::Png,
+            Format::Heic,
+            Format::Heif,
+            Format::Gif,
+        ] {
+            for size in [None, Some(2633)] {
+                let mut s = item(&[format.uti(), PHOTO_ID], size);
+                for _ in 0..2 {
+                    let found = inspect(&s).unwrap();
+                    assert_eq!(found.format, format);
+                    assert_eq!(found.size, size.map(|n| n as usize));
+                    s.items[0].types.reverse();
+                }
+                s.items[0].data.reverse();
+                assert_eq!(inspect(&s).unwrap().format, format);
+                s.items[0].data[0].payload = Payload::Inline(vec![0; 4]);
+                assert!(inspect(&s).is_none());
+            }
+        }
+        for extra in [
+            "public.file-url",
+            "public.url",
+            "public.utf8-plain-text",
+            "org.nspasteboard.ConcealedType",
+            "com.apple.notes.richtext",
+            PHOTO_ID,
+        ] {
+            assert!(inspect(&item(&["public.jpeg", PHOTO_ID, extra], None)).is_none());
+            assert!(inspect(&item(&[extra, PHOTO_ID], None)).is_none());
+        }
+        for n in [-2, 0, (MAX_WIRE + 1) as i64] {
+            assert!(inspect(&item(&["public.jpeg", PHOTO_ID], Some(n))).is_none());
+        }
+        let mut s = item(&["public.jpeg", PHOTO_ID], None);
+        s.items[0].data[0].uti = PHOTO_ID.into();
+        assert!(inspect(&s).is_none());
+        s.items[0].data.clear();
+        assert!(inspect(&s).is_none());
     }
     #[test]
     fn only_images() {
